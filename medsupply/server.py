@@ -51,6 +51,18 @@ ACTION_LABELS = {
     "TRANSFER_OR_PRIORITISE_USE": "Prioritise use or transfer",
 }
 
+EXPIRY_BADGE_CLASSES = {
+    "DISCARD_EXPIRED": "critical",
+    "TRANSFER_OR_RETURN_URGENT": "warning",
+    "TRANSFER_OR_PRIORITISE_USE": "surplus",
+}
+
+URGENCY_BADGE_CLASSES = {
+    "CRITICAL": "critical",
+    "HIGH": "warning",
+    "ROUTINE": "healthy",
+}
+
 
 def e(value) -> str:
     return html.escape(str(value), quote=True)
@@ -200,29 +212,35 @@ def render_page(state: AppState) -> str:
                 f'<span class="muted">Pending approval</span></td>'
             )
         else:
-            status_cell = f"<td>Approved by {e(t.approved_by)}</td>"
+            status_cell = f'<td><span class="badge ok">Approved by {e(t.approved_by)}</span></td>'
         timing = "Yes" if t.arrives_before_stockout else "No, order urgently as well"
+        timing_cls = "ok" if t.arrives_before_stockout else "critical"
         transfer_rows.append(
             _td(t.id) + _td(t.medicine) + _td(state.facility_name(t.from_facility))
             + _td(state.facility_name(t.to_facility)) + _td(t.qty)
             + _td(f"{t.distance_km:g} km, {t.transit_days} day(s)")
-            + _td(t.batch_expiry) + _td(timing) + status_cell
+            + _td(t.batch_expiry) + f'<td><span class="badge {timing_cls}">{e(timing)}</span></td>'
+            + status_cell
             + f"<td><details><summary>Why?</summary><p>{e(t.reason)}</p></details></td>"
         )
 
     expiry_rows = []
     for x in report.expiry:
+        action_label = ACTION_LABELS.get(x["action"], x["action"])
+        action_cls = EXPIRY_BADGE_CLASSES.get(x["action"], "healthy")
         expiry_rows.append(
             _td(x["facility_name"]) + _td(x["medicine"]) + _td(x["qty"]) + _td(x["expiry"])
             + _td(x["days_to_expiry"]) + _td(x["projected_waste"])
-            + _td(ACTION_LABELS.get(x["action"], x["action"]))
+            + f'<td><span class="badge {action_cls}">{e(action_label)}</span></td>'
             + f"<td><details><summary>Details</summary><p>{e(x['explanation'])}</p></details></td>"
         )
 
     order_rows = []
     for o in report.orders:
+        urg_cls = URGENCY_BADGE_CLASSES.get(o.urgency, "healthy")
         order_rows.append(
-            _td(o.urgency.title()) + _td(state.facility_name(o.facility)) + _td(o.medicine)
+            f'<td><span class="badge {urg_cls}">{e(o.urgency.title())}</span></td>'
+            + _td(state.facility_name(o.facility)) + _td(o.medicine)
             + _td(o.qty) + _td(o.reorder_point) + _td(o.stock_position)
             + _td(f"{o.lead_time_days} days")
         )
@@ -244,24 +262,26 @@ def render_page(state: AppState) -> str:
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
-<header>
+<header class="site-header">
+<div class="header-inner">
 <h1>Medicine Supply Intelligence</h1>
-<p>Simulated data as of {e(report.today)} ({e(SCENARIOS[state.scenario])}). Transfers are proposals only and need approval by authorised personnel.</p>
+<p class="subtitle">Simulated data as of {e(report.today)} ({e(SCENARIOS[state.scenario])}). Transfers are proposals only and need approval by authorised personnel.</p>
 <nav aria-label="Scenario switcher"><ul class="scenario-tabs">{scenario_links}</ul></nav>
-<nav aria-label="Page sections"><ul>
+<nav aria-label="Page sections" class="section-nav"><ul>
 <li><a href="#summary">Summary</a></li><li><a href="#matrix">Stock matrix</a></li>
 <li><a href="#alerts">Stock alerts</a></li><li><a href="#transfers">Transfers</a></li>
 <li><a href="#expiry">Expiry</a></li><li><a href="#orders">Procurement</a></li></ul></nav>
+</div>
 </header>
 <main id="main">
 {flash_html}
 <section id="summary" aria-labelledby="summary-h"><h2 id="summary-h">Summary</h2>
 <ul class="stats">
-<li><strong>{critical}</strong> critical stock alerts</li>
-<li><strong>{warning}</strong> warning stock alerts</li>
-<li><strong>{pending}</strong> transfers awaiting approval</li>
-<li><strong>{waste}</strong> units at risk of expiring unused</li>
-<li><strong>{len(report.orders)}</strong> purchase recommendations</li>
+<li class="kpi-critical"><a href="#alerts"><strong>{critical}</strong> critical stock alerts</a></li>
+<li class="kpi-warning"><a href="#alerts"><strong>{warning}</strong> warning stock alerts</a></li>
+<li class="kpi-transfers"><a href="#transfers"><strong>{pending}</strong> transfers awaiting approval</a></li>
+<li class="kpi-expiry"><a href="#expiry"><strong>{waste}</strong> units at risk of expiring unused</a></li>
+<li class="kpi-orders"><a href="#orders"><strong>{len(report.orders)}</strong> purchase recommendations</a></li>
 </ul></section>
 <section id="matrix" aria-labelledby="matrix-h"><h2 id="matrix-h">Facility &times; Medicine stock matrix</h2>
 <p>Usable stock across every facility with status labels (Critical, Warning, Healthy, Surplus).</p>

@@ -137,6 +137,18 @@ class DashboardTests(unittest.TestCase):
         page = render_page(chal)
         self.assertIn(f"Covered by approved transfer (+{t.qty} units inbound)", page)
 
+    def test_kpi_links_badges_and_css_polish(self):
+        page = render_page(self.state)
+        for anchor in ('href="#alerts"', 'href="#transfers"', 'href="#expiry"', 'href="#orders"'):
+            self.assertIn(anchor, page)
+        self.assertIn('<span class="badge ok">Yes</span>', page)
+        self.assertIn('<span class="badge critical">Critical</span>', page)
+        _, css_bytes, _, _ = dispatch_get(self.state, "/style.css")
+        css = css_bytes.decode("utf-8")
+        self.assertIn("prefers-color-scheme: dark", css)
+        self.assertIn("font-variant-numeric: tabular-nums", css)
+        self.assertIn("tbody tr:hover", css)
+
 
 if __name__ == "__main__":
     unittest.main()
