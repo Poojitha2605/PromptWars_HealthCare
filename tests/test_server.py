@@ -120,6 +120,14 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('<span class="qty">20</span> <span class="badge healthy">Healthy</span>', page)
         self.assertIn('<span class="qty">15</span> <span class="badge warning">Warning</span>', page)
 
+    def test_days_of_cover_meter_has_aria_label_and_text(self):
+        chal = AppState(seed=42, scenario="challenge")
+        page = render_page(chal)
+        self.assertIn("<meter ", page)
+        self.assertIn('aria-label="4 days of cover versus 5 day lead time"', page)
+        self.assertIn("4 d", page)
+        self.assertIn("(lead 5 d)", page)
+
 
 if __name__ == "__main__":
     unittest.main()

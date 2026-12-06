@@ -156,10 +156,21 @@ def render_page(state: AppState) -> str:
     alert_rows = []
     for a in report.alerts:
         badge = "Critical" if a.severity == "CRITICAL" else "Warning"
+        lead = state.dataset.medicine(a.medicine).lead_time_days
+        max_cover = max(1, lead + RECEIVER_TRIGGER_DAYS)
+        val = min(float(max_cover), max(0.0, float(a.days_cover or 0.0)))
+        cover_label = f"{a.days_cover:g} days of cover versus {lead} day lead time"
+        cover_cell = (
+            f'<td class="cover-cell"><span class="cover-text">{e(f"{a.days_cover:g} d")} '
+            f'<span class="muted">(lead {lead} d)</span></span> '
+            f'<meter min="0" max="{max_cover}" low="{lead}" high="{max_cover}" '
+            f'optimum="{max_cover}" value="{val:g}" aria-label="{e(cover_label)}">'
+            f"{e(cover_label)}</meter></td>"
+        )
         alert_rows.append(
             f'<td><span class="badge {a.severity.lower()}">{badge}</span></td>'
             + _td(a.facility_name) + _td(a.medicine) + _td(a.stock)
-            + _td(f"{a.days_cover:g}") + _td(a.stockout_date)
+            + cover_cell + _td(a.stockout_date)
             + f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
         )
 
