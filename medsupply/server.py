@@ -142,6 +142,7 @@ def render_page(state: AppState) -> str:
             + _td(state.facility_name(t.to_facility)) + _td(t.qty)
             + _td(f"{t.distance_km:g} km, {t.transit_days} day(s)")
             + _td(t.batch_expiry) + _td(timing) + status_cell
+            + f"<td><details><summary>Why?</summary><p>{e(t.reason)}</p></details></td>"
         )
 
     expiry_rows = []
@@ -195,7 +196,7 @@ def render_page(state: AppState) -> str:
 </section>
 <section id="transfers" aria-labelledby="transfers-h"><h2 id="transfers-h">Proposed redistribution</h2>
 <p>Surplus stock matched to facilities facing shortages. Enter your name and approve to authorise a transfer.</p>
-{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status"], transfer_rows)}
+{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status", "Explanation"], transfer_rows)}
 </section>
 <section id="expiry" aria-labelledby="expiry-h"><h2 id="expiry-h">Expiry risks</h2>
 <p>Batches projected not to be fully used before they expire.</p>

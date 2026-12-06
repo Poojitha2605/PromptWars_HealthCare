@@ -62,6 +62,14 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('role="alert"', page)
         self.assertNotIn('role="alert"', render_page(self.state))
 
+    def test_transfer_reason_rendered_and_escaped(self):
+        transfer = self.state.report.transfers[0]
+        transfer.reason = 'Surplus <script>alert(1)</script> available'
+        page = render_page(self.state)
+        self.assertIn("<summary>Why?</summary>", page)
+        self.assertIn("Surplus &lt;script&gt;alert(1)&lt;/script&gt; available", page)
+        self.assertNotIn("<script>alert(1)</script>", page)
+
 
 if __name__ == "__main__":
     unittest.main()
