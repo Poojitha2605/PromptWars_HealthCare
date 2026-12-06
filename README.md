@@ -61,7 +61,7 @@ This scenario is covered by `tests/test_core.py` (`test_challenge_example`).
 
 ## Dashboard
 
-`python -m medsupply.server` serves a single-page dashboard with a summary, predicted stockouts (each with a "Why?" explanation), proposed transfers with an approval form, expiry risks and the procurement plan. `/api/report` returns the same report as JSON.
+`python -m medsupply.server` serves a single-page dashboard with a whitelisted `?scenario=` switcher (`network` default or `challenge` A/B/C example with isolated per-scenario state), linked KPI summary cards, a Facility × Medicine stock matrix (showing quantities and Critical/Warning/Healthy/Surplus status words), predicted stockouts (with days-of-cover `<meter>` bars, `"Why?"` explanations, and `"Covered by approved transfer (+N units inbound)"` badges once approved), proposed transfers (with `"Why?"` explanations and an approval form), expiry risks, and the procurement plan. `/api/report` returns the same report as JSON.
 
 ## Security
 
@@ -78,7 +78,7 @@ Semantic HTML (`lang`, landmarks, headings, skip link, table captions, `scope` h
 
 ## Testing
 
-25 unit tests covering forecasting, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, data validation, reproducibility, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow).
+32 unit tests covering forecasting, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, data validation, reproducibility, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow, transfer explanations, scenario whitelisting/isolation, stock matrix, cover meter, approved coverage tags, and CSS/KPI checks).
 
 ```bash
 python -m unittest discover -s tests -v
