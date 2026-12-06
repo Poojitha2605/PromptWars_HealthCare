@@ -1,0 +1,273 @@
+"""Accessible web dashboard. Run: python -m medsupply.server [--port 8000]
+
+Security notes:
+- binds to 127.0.0.1 only
+- every dynamic value is HTML-escaped
+- the approval form carries a CSRF token and requires a named approver
+- request bodies are size-limited and a strict Content-Security-Policy is sent
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import html
+import secrets
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs
+
+from .data import simulate
+from .engine import Report, analyze
+from .redistribution import approve_transfer
+
+MAX_BODY_BYTES = 2048
+STATIC_DIR = Path(__file__).parent / "static"
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'self'; form-action 'self'; "
+        "base-uri 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+ACTION_LABELS = {
+    "DISCARD_EXPIRED": "Remove expired stock",
+    "TRANSFER_OR_RETURN_URGENT": "Transfer or return urgently",
+    "TRANSFER_OR_PRIORITISE_USE": "Prioritise use or transfer",
+}
+
+
+def e(value) -> str:
+    return html.escape(str(value), quote=True)
+
+
+class AppState:
+    """Holds the dataset, the analysis report and the one-time flash message."""
+
+    def __init__(self, seed: int = 42):
+        self.dataset = simulate(seed=seed)
+        self.report: Report = analyze(self.dataset)
+        self.token = secrets.token_urlsafe(16)
+        self.flash = ""
+        self.flash_is_error = False
+
+    def facility_name(self, facility_id: str) -> str:
+        return self.dataset.facility(facility_id).name
+
+    def _set_flash(self, message: str, is_error: bool) -> None:
+        self.flash = message
+        self.flash_is_error = is_error
+
+    def approve(self, form: dict) -> bool:
+        """Approve a transfer from parsed form data. Returns True on success."""
+        token = form.get("token", [""])[0]
+        if not hmac.compare_digest(token.encode(), self.token.encode()):
+            self._set_flash("The form expired or was invalid. Reload the page and try again.", True)
+            return False
+        transfer_id = form.get("transfer_id", [""])[0]
+        approver = form.get("approver", [""])[0]
+        transfer = next((t for t in self.report.transfers if t.id == transfer_id), None)
+        if transfer is None:
+            self._set_flash("That transfer does not exist.", True)
+            return False
+        try:
+            approve_transfer(transfer, approver)
+        except ValueError as exc:
+            self._set_flash(f"Could not approve {transfer_id}: {exc}.", True)
+            return False
+        self._set_flash(f"Transfer {transfer_id} approved by {transfer.approved_by}.", False)
+        return True
+
+
+def _table(caption: str, headers: list, rows: list) -> str:
+    head = "".join(f'<th scope="col">{e(h)}</th>' for h in headers)
+    body = "".join(f"<tr>{row}</tr>" for row in rows)
+    return (
+        f'<div class="table-wrap" role="region" aria-label="{e(caption)}" tabindex="0">'
+        f"<table><caption>{e(caption)}</caption><thead><tr>{head}</tr></thead>"
+        f"<tbody>{body}</tbody></table></div>"
+    )
+
+
+def _td(value) -> str:
+    return f"<td>{e(value)}</td>"
+
+
+def render_page(state: AppState) -> str:
+    report = state.report
+    critical = sum(1 for a in report.alerts if a.severity == "CRITICAL")
+    warning = len(report.alerts) - critical
+    pending = sum(1 for t in report.transfers if t.status == "PENDING_APPROVAL")
+    waste = sum(x["projected_waste"] for x in report.expiry)
+
+    flash_html = ""
+    if state.flash:
+        role = "alert" if state.flash_is_error else "status"
+        kind = "error" if state.flash_is_error else "ok"
+        prefix = "Error: " if state.flash_is_error else "Done: "
+        flash_html = f'<p class="flash {kind}" role="{role}"><strong>{prefix}</strong>{e(state.flash)}</p>'
+        state.flash = ""
+
+    alert_rows = []
+    for a in report.alerts:
+        badge = "Critical" if a.severity == "CRITICAL" else "Warning"
+        alert_rows.append(
+            f'<td><span class="badge {a.severity.lower()}">{badge}</span></td>'
+            + _td(a.facility_name) + _td(a.medicine) + _td(a.stock)
+            + _td(f"{a.days_cover:g}") + _td(a.stockout_date)
+            + f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
+        )
+
+    transfer_rows = []
+    for t in report.transfers:
+        if t.status == "PENDING_APPROVAL":
+            status_cell = (
+                f'<td><form method="post" action="/approve" class="inline-form">'
+                f'<input type="hidden" name="token" value="{e(state.token)}">'
+                f'<input type="hidden" name="transfer_id" value="{e(t.id)}">'
+                f'<label for="approver-{e(t.id)}" class="visually-hidden">Approver name for transfer {e(t.id)}</label>'
+                f'<input id="approver-{e(t.id)}" name="approver" type="text" maxlength="80" '
+                f'required autocomplete="name" placeholder="Your name">'
+                f'<button type="submit">Approve {e(t.id)}</button></form>'
+                f'<span class="muted">Pending approval</span></td>'
+            )
+        else:
+            status_cell = f"<td>Approved by {e(t.approved_by)}</td>"
+        timing = "Yes" if t.arrives_before_stockout else "No, order urgently as well"
+        transfer_rows.append(
+            _td(t.id) + _td(t.medicine) + _td(state.facility_name(t.from_facility))
+            + _td(state.facility_name(t.to_facility)) + _td(t.qty)
+            + _td(f"{t.distance_km:g} km, {t.transit_days} day(s)")
+            + _td(t.batch_expiry) + _td(timing) + status_cell
+        )
+
+    expiry_rows = []
+    for x in report.expiry:
+        expiry_rows.append(
+            _td(x["facility_name"]) + _td(x["medicine"]) + _td(x["qty"]) + _td(x["expiry"])
+            + _td(x["days_to_expiry"]) + _td(x["projected_waste"])
+            + _td(ACTION_LABELS.get(x["action"], x["action"]))
+            + f"<td><details><summary>Details</summary><p>{e(x['explanation'])}</p></details></td>"
+        )
+
+    order_rows = []
+    for o in report.orders:
+        order_rows.append(
+            _td(o.urgency.title()) + _td(state.facility_name(o.facility)) + _td(o.medicine)
+            + _td(o.qty) + _td(o.reorder_point) + _td(o.stock_position)
+            + _td(f"{o.lead_time_days} days")
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medicine Supply Intelligence</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header>
+<h1>Medicine Supply Intelligence</h1>
+<p>Simulated data as of {e(report.today)}. Transfers are proposals only and need approval by authorised personnel.</p>
+<nav aria-label="Page sections"><ul>
+<li><a href="#summary">Summary</a></li><li><a href="#alerts">Stock alerts</a></li>
+<li><a href="#transfers">Transfers</a></li><li><a href="#expiry">Expiry</a></li>
+<li><a href="#orders">Procurement</a></li></ul></nav>
+</header>
+<main id="main">
+{flash_html}
+<section id="summary" aria-labelledby="summary-h"><h2 id="summary-h">Summary</h2>
+<ul class="stats">
+<li><strong>{critical}</strong> critical stock alerts</li>
+<li><strong>{warning}</strong> warning stock alerts</li>
+<li><strong>{pending}</strong> transfers awaiting approval</li>
+<li><strong>{waste}</strong> units at risk of expiring unused</li>
+<li><strong>{len(report.orders)}</strong> purchase recommendations</li>
+</ul></section>
+<section id="alerts" aria-labelledby="alerts-h"><h2 id="alerts-h">Predicted stockouts</h2>
+<p>Medicines expected to run out before a new order could arrive, soonest first.</p>
+{_table("Predicted stockouts", ["Severity", "Facility", "Medicine", "Stock", "Days of cover", "Stockout date", "Explanation"], alert_rows)}
+</section>
+<section id="transfers" aria-labelledby="transfers-h"><h2 id="transfers-h">Proposed redistribution</h2>
+<p>Surplus stock matched to facilities facing shortages. Enter your name and approve to authorise a transfer.</p>
+{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status"], transfer_rows)}
+</section>
+<section id="expiry" aria-labelledby="expiry-h"><h2 id="expiry-h">Expiry risks</h2>
+<p>Batches projected not to be fully used before they expire.</p>
+{_table("Expiry risks", ["Facility", "Medicine", "Units in batch", "Expiry date", "Days left", "Units at risk", "Recommended action", "Details"], expiry_rows)}
+</section>
+<section id="orders" aria-labelledby="orders-h"><h2 id="orders-h">Procurement plan</h2>
+<p>Recommended purchases after counting stock and proposed incoming transfers.</p>
+{_table("Purchase recommendations", ["Urgency", "Facility", "Medicine", "Order units", "Reorder point", "Stock position", "Lead time"], order_rows)}
+</section>
+</main>
+<footer><p>Simulated data for demonstration. Not for clinical use.</p></footer>
+</body>
+</html>"""
+
+
+def make_handler(state: AppState):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "MedSupply"
+
+        def _send(self, status: int, body: bytes, content_type: str, extra: dict = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in {**SECURITY_HEADERS, **(extra or {})}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            path = self.path.split("?")[0]
+            if path == "/":
+                self._send(200, render_page(state).encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/style.css":
+                css = (STATIC_DIR / "style.css").read_bytes()
+                self._send(200, css, "text/css; charset=utf-8")
+            elif path == "/api/report":
+                self._send(200, state.report.to_json().encode("utf-8"), "application/json")
+            else:
+                self._send(404, b"Not found", "text/plain; charset=utf-8")
+
+        def do_POST(self) -> None:
+            if self.path != "/approve":
+                self._send(404, b"Not found", "text/plain; charset=utf-8")
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY_BYTES:
+                self._send(413, b"Request too large", "text/plain; charset=utf-8")
+                return
+            body = self.rfile.read(length).decode("utf-8", errors="replace")
+            state.approve(parse_qs(body, max_num_fields=10))
+            self._send(303, b"", "text/plain; charset=utf-8", {"Location": "/#transfers"})
+
+    return Handler
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Medicine supply dashboard")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args(argv)
+    state = AppState(seed=args.seed)
+    server = HTTPServer(("127.0.0.1", args.port), make_handler(state))
+    print(f"Dashboard running at http://127.0.0.1:{args.port}  (Ctrl+C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

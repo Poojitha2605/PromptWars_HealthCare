@@ -1,0 +1,162 @@
+"""Data model and reproducible simulated data generator."""
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from datetime import date, timedelta
+from statistics import mean
+
+DEFAULT_TODAY = date(2026, 12, 6)
+
+FACILITY_SPECS = [
+    ("F1", "City General Hospital", 0, 0),
+    ("F2", "Riverside Clinic", 18, 7),
+    ("F3", "Northgate Health Centre", 35, 22),
+    ("F4", "Lakeside Community Hospital", 12, 41),
+    ("F5", "Eastview District Hospital", 60, 15),
+]
+
+MEDICINE_SPECS = [
+    ("Paracetamol 500mg", 3),
+    ("Amoxicillin 500mg", 5),
+    ("Insulin Glargine", 7),
+    ("Metformin 500mg", 4),
+    ("Salbutamol Inhaler", 6),
+    ("ORS Sachets", 2),
+    ("Atorvastatin 20mg", 4),
+    ("Ceftriaxone 1g", 6),
+    ("Omeprazole 20mg", 3),
+    ("Amlodipine 5mg", 4),
+    ("Heparin 5000IU", 8),
+    ("Ondansetron 4mg", 5),
+]
+
+
+@dataclass(frozen=True)
+class Facility:
+    id: str
+    name: str
+    x_km: float
+    y_km: float
+
+
+@dataclass(frozen=True)
+class Medicine:
+    name: str
+    lead_time_days: int
+
+
+@dataclass
+class Batch:
+    medicine: str
+    facility: str
+    qty: int
+    expiry: date
+
+
+@dataclass
+class Dataset:
+    """Inventory snapshot plus daily consumption history (oldest first)."""
+
+    today: date
+    facilities: list
+    medicines: list
+    batches: list
+    history: dict  # (facility_id, medicine_name) -> list[float]
+
+    def facility(self, facility_id: str) -> Facility:
+        for f in self.facilities:
+            if f.id == facility_id:
+                return f
+        raise KeyError(facility_id)
+
+    def medicine(self, name: str) -> Medicine:
+        for m in self.medicines:
+            if m.name == name:
+                return m
+        raise KeyError(name)
+
+    def usable_batches(self, facility_id: str, medicine: str) -> list:
+        """Unexpired batches with stock, soonest expiry first (FEFO)."""
+        found = [
+            b
+            for b in self.batches
+            if b.facility == facility_id
+            and b.medicine == medicine
+            and b.qty > 0
+            and b.expiry > self.today
+        ]
+        return sorted(found, key=lambda b: b.expiry)
+
+    def stock(self, facility_id: str, medicine: str) -> int:
+        return sum(b.qty for b in self.usable_batches(facility_id, medicine))
+
+    def distance_km(self, a: str, b: str) -> float:
+        fa, fb = self.facility(a), self.facility(b)
+        return ((fa.x_km - fb.x_km) ** 2 + (fa.y_km - fb.y_km) ** 2) ** 0.5
+
+    def validate(self) -> None:
+        """Raise ValueError on malformed input."""
+        fac_ids = [f.id for f in self.facilities]
+        med_names = [m.name for m in self.medicines]
+        if len(set(fac_ids)) != len(fac_ids):
+            raise ValueError("Duplicate facility ids")
+        if len(set(med_names)) != len(med_names):
+            raise ValueError("Duplicate medicine names")
+        for m in self.medicines:
+            if m.lead_time_days < 0:
+                raise ValueError(f"Negative lead time for {m.name}")
+        for b in self.batches:
+            if b.facility not in fac_ids or b.medicine not in med_names:
+                raise ValueError(f"Batch references unknown facility/medicine: {b}")
+            if b.qty < 0:
+                raise ValueError(f"Negative quantity in batch: {b}")
+        for key, series in self.history.items():
+            if key[0] not in fac_ids or key[1] not in med_names:
+                raise ValueError(f"History references unknown key: {key}")
+            if any(v < 0 for v in series):
+                raise ValueError(f"Negative consumption for {key}")
+
+
+def simulate(seed: int = 42, days: int = 90, today: date = DEFAULT_TODAY) -> Dataset:
+    """Build a reproducible dataset. Same seed always gives the same data."""
+    if days < 28:
+        raise ValueError("days must be at least 28")
+    rng = random.Random(seed)
+    facilities = [Facility(*spec) for spec in FACILITY_SPECS]
+    medicines = [Medicine(*spec) for spec in MEDICINE_SPECS]
+    history: dict = {}
+    batches: list = []
+
+    for fac in facilities:
+        size = rng.uniform(0.6, 1.6)
+        for med in medicines:
+            base = max(1.0, rng.uniform(3, 25) * size)
+            trend = rng.choice([-0.003, 0.0, 0.0, 0.004, 0.008])
+            series = []
+            for d in range(days):
+                day = today - timedelta(days=days - d)
+                weekday = 0.8 if day.weekday() >= 5 else 1.05
+                level = base * (1 + trend * d)
+                value = rng.gauss(level * weekday, level * 0.15)
+                series.append(max(0.0, round(value, 1)))
+            history[(fac.id, med.name)] = series
+
+            recent = mean(series[-14:])
+            cover_days = rng.choice([2, 3, 4, 6, 10, 20, 40, 60, 90])
+            total = max(1, int(recent * cover_days) + rng.randint(0, 5))
+            parts = rng.randint(1, 3)
+            weights = [rng.uniform(0.2, 1.0) for _ in range(parts)]
+            remaining = total
+            for i, w in enumerate(weights):
+                qty = remaining if i == parts - 1 else max(1, int(total * w / sum(weights)))
+                qty = min(qty, remaining)
+                remaining -= qty
+                if qty > 0:
+                    batches.append(
+                        Batch(med.name, fac.id, qty, today + timedelta(days=rng.randint(15, 240)))
+                    )
+
+    dataset = Dataset(today, facilities, medicines, batches, history)
+    dataset.validate()
+    return dataset

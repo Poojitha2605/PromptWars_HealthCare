@@ -1,0 +1,67 @@
+import unittest
+from urllib.parse import parse_qs
+
+from medsupply.server import AppState, render_page
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.state = AppState(seed=42)
+
+    def _form(self, **fields):
+        return parse_qs("&".join(f"{k}={v}" for k, v in fields.items()))
+
+    def test_page_is_accessible_structure(self):
+        page = render_page(self.state)
+        self.assertIn('<html lang="en">', page)
+        self.assertIn("Skip to main content", page)
+        self.assertIn("<main", page)
+        self.assertIn("<caption>", page)
+        self.assertIn('scope="col"', page)
+        self.assertIn('role="region"', page)
+
+    def test_severity_is_conveyed_as_text_not_only_colour(self):
+        page = render_page(self.state)
+        self.assertIn(">Critical<", page)
+
+    def test_dynamic_values_are_escaped(self):
+        self.state.report.alerts[0].facility_name = "<script>alert(1)</script>"
+        self.state.report.alerts[0].explanation = '"><img src=x onerror=alert(1)>'
+        page = render_page(self.state)
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertNotIn("<img src=x", page)
+        self.assertIn("&lt;script&gt;", page)
+
+    def test_approval_flow(self):
+        transfer = self.state.report.transfers[0]
+        ok = self.state.approve(self._form(token=self.state.token, transfer_id=transfer.id, approver="Dr+Rao"))
+        self.assertTrue(ok)
+        self.assertEqual(transfer.status, "APPROVED")
+        self.assertEqual(transfer.approved_by, "Dr Rao")
+        self.assertIn("approved by Dr Rao", render_page(self.state))
+
+    def test_bad_token_rejected(self):
+        transfer = self.state.report.transfers[0]
+        ok = self.state.approve(self._form(token="wrong", transfer_id=transfer.id, approver="Dr+Rao"))
+        self.assertFalse(ok)
+        self.assertEqual(transfer.status, "PENDING_APPROVAL")
+
+    def test_blank_approver_rejected(self):
+        transfer = self.state.report.transfers[0]
+        ok = self.state.approve(self._form(token=self.state.token, transfer_id=transfer.id, approver="+++"))
+        self.assertFalse(ok)
+        self.assertEqual(transfer.status, "PENDING_APPROVAL")
+
+    def test_unknown_transfer_rejected(self):
+        ok = self.state.approve(self._form(token=self.state.token, transfer_id="T999", approver="Dr+Rao"))
+        self.assertFalse(ok)
+
+    def test_error_message_uses_alert_role_and_clears(self):
+        self.state.approve(self._form(token="wrong", transfer_id="T001", approver="x"))
+        page = render_page(self.state)
+        self.assertIn('role="alert"', page)
+        self.assertNotIn('role="alert"', render_page(self.state))
+
+
+if __name__ == "__main__":
+    unittest.main()

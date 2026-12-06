@@ -1,0 +1,148 @@
+import unittest
+from datetime import date, timedelta
+
+from medsupply.data import Batch, Dataset, Facility, Medicine, simulate
+from medsupply.engine import analyze
+from medsupply.expiry import expiry_risks
+from medsupply.forecast import days_of_cover, forecast_demand
+from medsupply.procurement import plan_procurement
+from medsupply.redistribution import approve_transfer, propose_transfers
+
+TODAY = date(2026, 12, 6)
+
+
+def scenario(b_expiry_days=40):
+    """The challenge example: A is nearly out of Medicine X, B has surplus."""
+    facilities = [Facility("A", "Facility A", 0, 0), Facility("B", "Facility B", 30, 0), Facility("C", "Facility C", 60, 0)]
+    medicines = [Medicine("Medicine X", 5)]
+    batches = [
+        Batch("Medicine X", "A", 5, TODAY + timedelta(days=120)),
+        Batch("Medicine X", "B", 100, TODAY + timedelta(days=b_expiry_days)),
+        Batch("Medicine X", "C", 20, TODAY + timedelta(days=120)),
+    ]
+    history = {
+        ("A", "Medicine X"): [1.25] * 90,
+        ("B", "Medicine X"): [2.0] * 90,
+        ("C", "Medicine X"): [1.0] * 90,
+    }
+    return Dataset(TODAY, facilities, medicines, batches, history)
+
+
+class ForecastTests(unittest.TestCase):
+    def test_flat_history(self):
+        f = forecast_demand([4.0] * 60)
+        self.assertAlmostEqual(f.daily_demand, 4.0, places=2)
+        self.assertEqual(f.trend_ratio, 1.0)
+
+    def test_rising_demand_forecasts_higher(self):
+        rising = [2.0] * 40 + [6.0] * 14 + [8.0] * 14
+        self.assertGreater(forecast_demand(rising).daily_demand, 5.0)
+        self.assertGreater(forecast_demand(rising).trend_ratio, 1.0)
+
+    def test_empty_and_zero_demand(self):
+        self.assertEqual(forecast_demand([]).daily_demand, 0.0)
+        self.assertEqual(days_of_cover(10, 0), float("inf"))
+
+    def test_days_of_cover(self):
+        self.assertEqual(days_of_cover(5, 1.25), 4.0)
+
+
+class ExpiryTests(unittest.TestCase):
+    def test_detects_waste(self):
+        batch = Batch("Medicine X", "B", 100, TODAY + timedelta(days=40))
+        risks = expiry_risks([batch], 2.0, TODAY)
+        self.assertEqual(risks[0].projected_waste, 20)
+
+    def test_no_waste_when_consumed_in_time(self):
+        batch = Batch("Medicine X", "B", 50, TODAY + timedelta(days=60))
+        self.assertEqual(expiry_risks([batch], 2.0, TODAY)[0].projected_waste, 0)
+
+    def test_expired_batch_flagged(self):
+        batch = Batch("Medicine X", "B", 10, TODAY - timedelta(days=1))
+        self.assertEqual(expiry_risks([batch], 2.0, TODAY)[0].action, "DISCARD_EXPIRED")
+
+
+class RedistributionTests(unittest.TestCase):
+    def setUp(self):
+        self.ds = scenario()
+        self.demand = {k: forecast_demand(h).daily_demand for k, h in self.ds.history.items()}
+
+    def test_challenge_example(self):
+        transfers = propose_transfers(self.ds, self.demand, {("B", "Medicine X"): 20})
+        self.assertEqual(len(transfers), 1)
+        t = transfers[0]
+        self.assertEqual((t.from_facility, t.to_facility), ("B", "A"))
+        self.assertGreater(t.qty, 0)
+        self.assertEqual(t.status, "PENDING_APPROVAL")
+        self.assertTrue(t.arrives_before_stockout)
+
+    def test_never_drains_donor_below_buffer(self):
+        t = propose_transfers(self.ds, self.demand)[0]
+        donor_reserve = 2.0 * (5 + 7)
+        self.assertGreaterEqual(100 - t.qty, donor_reserve)
+
+    def test_short_shelf_life_blocks_transfer(self):
+        ds = scenario(b_expiry_days=10)
+        demand = {k: forecast_demand(h).daily_demand for k, h in ds.history.items()}
+        transfers = propose_transfers(ds, demand)
+        # B's batch is too close to expiry to be useful on arrival, so B must not donate.
+        self.assertFalse([t for t in transfers if t.from_facility == "B"])
+
+    def test_approval_requires_named_approver(self):
+        t = propose_transfers(self.ds, self.demand)[0]
+        with self.assertRaises(ValueError):
+            approve_transfer(t, "   ")
+        approve_transfer(t, "Dr. Rao")
+        self.assertEqual(t.status, "APPROVED")
+        with self.assertRaises(ValueError):
+            approve_transfer(t, "Dr. Rao")
+
+
+class ProcurementTests(unittest.TestCase):
+    def test_critical_order_for_low_stock(self):
+        ds = scenario()
+        demand = {k: forecast_demand(h).daily_demand for k, h in ds.history.items()}
+        orders = plan_procurement(ds, demand)
+        a = next(o for o in orders if o.facility == "A")
+        self.assertEqual(a.urgency, "CRITICAL")
+        self.assertGreater(a.qty, 0)
+
+    def test_incoming_transfer_reduces_order(self):
+        ds = scenario()
+        demand = {k: forecast_demand(h).daily_demand for k, h in ds.history.items()}
+        base = next(o for o in plan_procurement(ds, demand) if o.facility == "A").qty
+        reduced = [o for o in plan_procurement(ds, demand, {("A", "Medicine X"): 3}) if o.facility == "A"]
+        self.assertLess(reduced[0].qty, base)
+
+    def test_large_incoming_transfer_removes_need_to_order(self):
+        ds = scenario()
+        demand = {k: forecast_demand(h).daily_demand for k, h in ds.history.items()}
+        orders = plan_procurement(ds, demand, {("A", "Medicine X"): 10})
+        self.assertFalse([o for o in orders if o.facility == "A"])
+
+
+class EngineTests(unittest.TestCase):
+    def test_simulation_is_reproducible(self):
+        a, b = simulate(seed=7), simulate(seed=7)
+        self.assertEqual(a.history, b.history)
+        self.assertEqual([x.qty for x in a.batches], [x.qty for x in b.batches])
+
+    def test_full_report_on_simulated_data(self):
+        report = analyze(simulate(seed=42))
+        self.assertGreater(len(report.alerts), 0)
+        for alert in report.alerts:
+            self.assertTrue(alert.explanation)
+        for t in report.transfers:
+            self.assertEqual(t.status, "PENDING_APPROVAL")
+            self.assertNotEqual(t.from_facility, t.to_facility)
+        self.assertIn('"alerts"', report.to_json())
+
+    def test_validation_rejects_bad_data(self):
+        ds = scenario()
+        ds.batches.append(Batch("Medicine X", "A", -5, TODAY))
+        with self.assertRaises(ValueError):
+            ds.validate()
+
+
+if __name__ == "__main__":
+    unittest.main()
