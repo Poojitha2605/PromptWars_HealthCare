@@ -153,9 +153,21 @@ def render_page(state: AppState) -> str:
             )
         matrix_rows.append("".join(cells))
 
+    approved_inbound: dict[tuple[str, str], int] = {}
+    for t in report.transfers:
+        if t.status == "APPROVED":
+            key = (t.to_facility, t.medicine)
+            approved_inbound[key] = approved_inbound.get(key, 0) + t.qty
+
     alert_rows = []
     for a in report.alerts:
         badge = "Critical" if a.severity == "CRITICAL" else "Warning"
+        inbound = approved_inbound.get((a.facility, a.medicine), 0)
+        coverage_tag = (
+            f' <span class="badge ok">Covered by approved transfer (+{inbound} units inbound)</span>'
+            if inbound > 0
+            else ""
+        )
         lead = state.dataset.medicine(a.medicine).lead_time_days
         max_cover = max(1, lead + RECEIVER_TRIGGER_DAYS)
         val = min(float(max_cover), max(0.0, float(a.days_cover or 0.0)))
@@ -168,7 +180,7 @@ def render_page(state: AppState) -> str:
             f"{e(cover_label)}</meter></td>"
         )
         alert_rows.append(
-            f'<td><span class="badge {a.severity.lower()}">{badge}</span></td>'
+            f'<td><span class="badge {a.severity.lower()}">{badge}</span>{coverage_tag}</td>'
             + _td(a.facility_name) + _td(a.medicine) + _td(a.stock)
             + cover_cell + _td(a.stockout_date)
             + f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"

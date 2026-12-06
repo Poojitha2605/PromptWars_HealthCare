@@ -128,6 +128,15 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("4 d", page)
         self.assertIn("(lead 5 d)", page)
 
+    def test_approved_transfer_shows_coverage_tag_on_alert(self):
+        chal = AppState(seed=42, scenario="challenge")
+        self.assertNotIn("Covered by approved transfer", render_page(chal))
+        t = next(x for x in chal.report.transfers if x.to_facility == "A" and x.medicine == "Medicine X")
+        ok = chal.approve(self._form(token=chal.token, transfer_id=t.id, approver="Dr+Rao"))
+        self.assertTrue(ok)
+        page = render_page(chal)
+        self.assertIn(f"Covered by approved transfer (+{t.qty} units inbound)", page)
+
 
 if __name__ == "__main__":
     unittest.main()
