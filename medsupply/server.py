@@ -18,7 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from .data import simulate, simulate_challenge
 from .engine import Report, analyze
-from .redistribution import approve_transfer
+from .forecast import days_of_cover, forecast_demand
+from .redistribution import DONOR_BUFFER_DAYS, RECEIVER_TRIGGER_DAYS, approve_transfer
 
 SCENARIOS = {
     "network": "Simulated Network (5 facilities)",
@@ -61,6 +62,7 @@ class AppState:
     def __init__(self, seed: int = 42, scenario: str = DEFAULT_SCENARIO):
         self.scenario = resolve_scenario(scenario)
         self.dataset = simulate_challenge() if self.scenario == "challenge" else simulate(seed=seed)
+        self.demand = {k: forecast_demand(h).daily_demand for k, h in self.dataset.history.items()}
         self.report: Report = analyze(self.dataset)
         self.token = secrets.token_urlsafe(16)
         self.flash = ""
@@ -108,6 +110,20 @@ def _td(value) -> str:
     return f"<td>{e(value)}</td>"
 
 
+def _matrix_status(stock: int, demand: float, lead_time_days: int) -> tuple[str, str]:
+    """Return (label, css_class) for a facility x medicine cell."""
+    if demand > 0:
+        cover = days_of_cover(stock, demand)
+        if cover < lead_time_days:
+            return "Critical", "critical"
+        if cover < lead_time_days + RECEIVER_TRIGGER_DAYS:
+            return "Warning", "warning"
+        if int(stock - demand * (lead_time_days + DONOR_BUFFER_DAYS)) > 0:
+            return "Surplus", "surplus"
+        return "Healthy", "healthy"
+    return ("Surplus", "surplus") if stock > 0 else ("Healthy", "healthy")
+
+
 def render_page(state: AppState) -> str:
     report = state.report
     critical = sum(1 for a in report.alerts if a.severity == "CRITICAL")
@@ -122,6 +138,20 @@ def render_page(state: AppState) -> str:
         prefix = "Error: " if state.flash_is_error else "Done: "
         flash_html = f'<p class="flash {kind}" role="{role}"><strong>{prefix}</strong>{e(state.flash)}</p>'
         state.flash = ""
+
+    matrix_headers = ["Medicine"] + [f.name for f in state.dataset.facilities]
+    matrix_rows = []
+    for med in state.dataset.medicines:
+        cells = [f'<th scope="row">{e(med.name)}</th>']
+        for fac in state.dataset.facilities:
+            stock = state.dataset.stock(fac.id, med.name)
+            d = state.demand.get((fac.id, med.name), 0.0)
+            label, cls = _matrix_status(stock, d, med.lead_time_days)
+            cells.append(
+                f'<td class="matrix-cell {cls}"><span class="qty">{stock}</span> '
+                f'<span class="badge {cls}">{label}</span></td>'
+            )
+        matrix_rows.append("".join(cells))
 
     alert_rows = []
     for a in report.alerts:
@@ -196,9 +226,9 @@ def render_page(state: AppState) -> str:
 <p>Simulated data as of {e(report.today)} ({e(SCENARIOS[state.scenario])}). Transfers are proposals only and need approval by authorised personnel.</p>
 <nav aria-label="Scenario switcher"><ul class="scenario-tabs">{scenario_links}</ul></nav>
 <nav aria-label="Page sections"><ul>
-<li><a href="#summary">Summary</a></li><li><a href="#alerts">Stock alerts</a></li>
-<li><a href="#transfers">Transfers</a></li><li><a href="#expiry">Expiry</a></li>
-<li><a href="#orders">Procurement</a></li></ul></nav>
+<li><a href="#summary">Summary</a></li><li><a href="#matrix">Stock matrix</a></li>
+<li><a href="#alerts">Stock alerts</a></li><li><a href="#transfers">Transfers</a></li>
+<li><a href="#expiry">Expiry</a></li><li><a href="#orders">Procurement</a></li></ul></nav>
 </header>
 <main id="main">
 {flash_html}
@@ -210,6 +240,10 @@ def render_page(state: AppState) -> str:
 <li><strong>{waste}</strong> units at risk of expiring unused</li>
 <li><strong>{len(report.orders)}</strong> purchase recommendations</li>
 </ul></section>
+<section id="matrix" aria-labelledby="matrix-h"><h2 id="matrix-h">Facility &times; Medicine stock matrix</h2>
+<p>Usable stock across every facility with status labels (Critical, Warning, Healthy, Surplus).</p>
+{_table("Facility stock matrix", matrix_headers, matrix_rows)}
+</section>
 <section id="alerts" aria-labelledby="alerts-h"><h2 id="alerts-h">Predicted stockouts</h2>
 <p>Medicines expected to run out before a new order could arrive, soonest first.</p>
 {_table("Predicted stockouts", ["Severity", "Facility", "Medicine", "Stock", "Days of cover", "Stockout date", "Explanation"], alert_rows)}

@@ -111,6 +111,15 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(t_chal.status, "APPROVED")
         self.assertTrue(all(t.status == "PENDING_APPROVAL" for t in states["network"].report.transfers))
 
+    def test_stock_matrix_shows_quantities_and_status_words(self):
+        chal = AppState(seed=42, scenario="challenge")
+        page = render_page(chal)
+        self.assertLess(page.index('id="matrix"'), page.index('id="alerts"'))
+        self.assertIn('<span class="qty">5</span> <span class="badge critical">Critical</span>', page)
+        self.assertIn('<span class="qty">100</span> <span class="badge surplus">Surplus</span>', page)
+        self.assertIn('<span class="qty">20</span> <span class="badge healthy">Healthy</span>', page)
+        self.assertIn('<span class="qty">15</span> <span class="badge warning">Warning</span>', page)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -188,7 +188,7 @@ def simulate_challenge(today: date = DEFAULT_TODAY) -> Dataset:
     history = {
         ("A", "Medicine X"): [1.25] * 90,
         ("B", "Medicine X"): [2.0] * 90,
-        ("C", "Medicine X"): [1.0] * 90,
+        ("C", "Medicine X"): [1.6] * 90,
         ("A", "Medicine Y"): [1.5] * 90,
         ("B", "Medicine Y"): [3.0] * 90,
         ("C", "Medicine Y"): [1.5] * 90,
