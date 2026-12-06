@@ -1,7 +1,7 @@
 import unittest
 from datetime import date, timedelta
 
-from medsupply.data import Batch, Dataset, Facility, Medicine, simulate
+from medsupply.data import Batch, Dataset, Facility, Medicine, simulate, simulate_challenge
 from medsupply.engine import analyze
 from medsupply.expiry import expiry_risks
 from medsupply.forecast import days_of_cover, forecast_demand
@@ -142,6 +142,19 @@ class EngineTests(unittest.TestCase):
         ds.batches.append(Batch("Medicine X", "A", -5, TODAY))
         with self.assertRaises(ValueError):
             ds.validate()
+
+    def test_simulate_challenge_matches_prompt_stocks_and_risks(self):
+        ds = simulate_challenge()
+        self.assertEqual([f.id for f in ds.facilities], ["A", "B", "C"])
+        self.assertEqual([ds.stock(fid, "Medicine X") for fid in ("A", "B", "C")], [5, 100, 20])
+        self.assertEqual([ds.stock(fid, "Medicine Y") for fid in ("A", "B", "C")], [80, 10, 15])
+        self.assertEqual([ds.stock(fid, "Medicine Z") for fid in ("A", "B", "C")], [20, 15, 120])
+        report = analyze(ds)
+        ax = next(a for a in report.alerts if a.facility == "A" and a.medicine == "Medicine X")
+        self.assertAlmostEqual(ax.days_cover, 4.0, places=1)
+        bx = next(e for e in report.expiry if e["facility"] == "B" and e["medicine"] == "Medicine X")
+        self.assertGreater(bx["projected_waste"], 0)
+        self.assertTrue(any(t.from_facility == "B" and t.to_facility == "A" and t.medicine == "Medicine X" for t in report.transfers))
 
 
 if __name__ == "__main__":

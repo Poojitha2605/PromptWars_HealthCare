@@ -1,7 +1,7 @@
 import unittest
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
-from medsupply.server import AppState, render_page
+from medsupply.server import AppState, dispatch_get, dispatch_post, render_page, resolve_scenario
 
 
 class DashboardTests(unittest.TestCase):
@@ -69,6 +69,47 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("<summary>Why?</summary>", page)
         self.assertIn("Surplus &lt;script&gt;alert(1)&lt;/script&gt; available", page)
         self.assertNotIn("<script>alert(1)</script>", page)
+
+    def test_scenario_whitelist_and_separate_state(self):
+        self.assertEqual(resolve_scenario("challenge"), "challenge")
+        self.assertEqual(resolve_scenario("network"), "network")
+        self.assertEqual(resolve_scenario("<script>evil</script>"), "network")
+        self.assertEqual(resolve_scenario(None), "network")
+
+        states = {
+            "network": AppState(seed=42, scenario="network"),
+            "challenge": AppState(seed=42, scenario="challenge"),
+        }
+        self.assertNotEqual(states["network"].token, states["challenge"].token)
+
+        status, body, _, _ = dispatch_get(states, "/?scenario=challenge")
+        self.assertEqual(status, 200)
+        html = body.decode("utf-8")
+        self.assertIn("Facility A", html)
+        self.assertIn("Medicine X", html)
+
+        status, fallback_body, _, _ = dispatch_get(states, "/?scenario=%3Cscript%3Ealert(1)%3C/script%3E")
+        self.assertEqual(status, 200)
+        fallback_html = fallback_body.decode("utf-8")
+        self.assertIn("City General Hospital", fallback_html)
+        self.assertNotIn("<script>alert(1)</script>", fallback_html)
+        self.assertNotIn("&lt;script&gt;alert(1)&lt;/script&gt;", fallback_html)
+
+        # Cross-scenario CSRF token must fail
+        t_chal = states["challenge"].report.transfers[0]
+        bad_body = urlencode({"token": states["network"].token, "transfer_id": t_chal.id, "approver": "Dr Rao"})
+        status, _, _, headers = dispatch_post(states, "/approve?scenario=challenge", bad_body)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/?scenario=challenge#transfers")
+        self.assertEqual(t_chal.status, "PENDING_APPROVAL")
+
+        # Valid challenge CSRF token approves challenge without changing network
+        good_body = urlencode({"token": states["challenge"].token, "transfer_id": t_chal.id, "approver": "Dr Rao"})
+        status, _, _, headers = dispatch_post(states, "/approve?scenario=challenge", good_body)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/?scenario=challenge#transfers")
+        self.assertEqual(t_chal.status, "APPROVED")
+        self.assertTrue(all(t.status == "PENDING_APPROVAL" for t in states["network"].report.transfers))
 
 
 if __name__ == "__main__":

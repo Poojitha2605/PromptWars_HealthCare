@@ -14,11 +14,22 @@ import html
 import secrets
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
-from .data import simulate
+from .data import simulate, simulate_challenge
 from .engine import Report, analyze
 from .redistribution import approve_transfer
+
+SCENARIOS = {
+    "network": "Simulated Network (5 facilities)",
+    "challenge": "Challenge Example (A / B / C)",
+}
+DEFAULT_SCENARIO = "network"
+
+
+def resolve_scenario(raw: str | None) -> str:
+    """Whitelist scenario query values; unknown values fall back to default."""
+    return raw if raw in SCENARIOS else DEFAULT_SCENARIO
 
 MAX_BODY_BYTES = 2048
 STATIC_DIR = Path(__file__).parent / "static"
@@ -47,8 +58,9 @@ def e(value) -> str:
 class AppState:
     """Holds the dataset, the analysis report and the one-time flash message."""
 
-    def __init__(self, seed: int = 42):
-        self.dataset = simulate(seed=seed)
+    def __init__(self, seed: int = 42, scenario: str = DEFAULT_SCENARIO):
+        self.scenario = resolve_scenario(scenario)
+        self.dataset = simulate_challenge() if self.scenario == "challenge" else simulate(seed=seed)
         self.report: Report = analyze(self.dataset)
         self.token = secrets.token_urlsafe(16)
         self.flash = ""
@@ -125,7 +137,7 @@ def render_page(state: AppState) -> str:
     for t in report.transfers:
         if t.status == "PENDING_APPROVAL":
             status_cell = (
-                f'<td><form method="post" action="/approve" class="inline-form">'
+                f'<td><form method="post" action="/approve?scenario={state.scenario}" class="inline-form">'
                 f'<input type="hidden" name="token" value="{e(state.token)}">'
                 f'<input type="hidden" name="transfer_id" value="{e(t.id)}">'
                 f'<label for="approver-{e(t.id)}" class="visually-hidden">Approver name for transfer {e(t.id)}</label>'
@@ -162,6 +174,13 @@ def render_page(state: AppState) -> str:
             + _td(f"{o.lead_time_days} days")
         )
 
+    scenario_links = "".join(
+        f'<li><a href="/?scenario={key}"'
+        + (' aria-current="page" class="active"' if key == state.scenario else "")
+        + f">{e(label)}</a></li>"
+        for key, label in SCENARIOS.items()
+    )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -174,7 +193,8 @@ def render_page(state: AppState) -> str:
 <a class="skip-link" href="#main">Skip to main content</a>
 <header>
 <h1>Medicine Supply Intelligence</h1>
-<p>Simulated data as of {e(report.today)}. Transfers are proposals only and need approval by authorised personnel.</p>
+<p>Simulated data as of {e(report.today)} ({e(SCENARIOS[state.scenario])}). Transfers are proposals only and need approval by authorised personnel.</p>
+<nav aria-label="Scenario switcher"><ul class="scenario-tabs">{scenario_links}</ul></nav>
 <nav aria-label="Page sections"><ul>
 <li><a href="#summary">Summary</a></li><li><a href="#alerts">Stock alerts</a></li>
 <li><a href="#transfers">Transfers</a></li><li><a href="#expiry">Expiry</a></li>
@@ -212,7 +232,49 @@ def render_page(state: AppState) -> str:
 </html>"""
 
 
-def make_handler(state: AppState):
+def _normalize_states(state_or_states):
+    if isinstance(state_or_states, AppState):
+        return {state_or_states.scenario: state_or_states}, state_or_states.scenario
+    states = dict(state_or_states)
+    default_key = DEFAULT_SCENARIO if DEFAULT_SCENARIO in states else next(iter(states))
+    return states, default_key
+
+
+def _state_for_query(states: dict, default_key: str, query_str: str) -> AppState:
+    params = parse_qs(query_str, max_num_fields=10)
+    key = resolve_scenario(params.get("scenario", [None])[0])
+    return states.get(key, states[default_key])
+
+
+def dispatch_get(state_or_states, raw_path: str) -> tuple[int, bytes, str, dict]:
+    """Route a GET request and return (status, body, content_type, extra_headers)."""
+    states, default_key = _normalize_states(state_or_states)
+    parsed = urlsplit(raw_path)
+    if parsed.path == "/":
+        active = _state_for_query(states, default_key, parsed.query)
+        return 200, render_page(active).encode("utf-8"), "text/html; charset=utf-8", {}
+    if parsed.path == "/style.css":
+        return 200, (STATIC_DIR / "style.css").read_bytes(), "text/css; charset=utf-8", {}
+    if parsed.path == "/api/report":
+        active = _state_for_query(states, default_key, parsed.query)
+        return 200, active.report.to_json().encode("utf-8"), "application/json", {}
+    return 404, b"Not found", "text/plain; charset=utf-8", {}
+
+
+def dispatch_post(state_or_states, raw_path: str, body: str) -> tuple[int, bytes, str, dict]:
+    """Route a POST request and return (status, body, content_type, extra_headers)."""
+    states, default_key = _normalize_states(state_or_states)
+    parsed = urlsplit(raw_path)
+    if parsed.path != "/approve":
+        return 404, b"Not found", "text/plain; charset=utf-8", {}
+    form = parse_qs(body, max_num_fields=10)
+    active = _state_for_query(states, default_key, parsed.query)
+    active.approve(form)
+    location = "/#transfers" if active.scenario == DEFAULT_SCENARIO else f"/?scenario={active.scenario}#transfers"
+    return 303, b"", "text/plain; charset=utf-8", {"Location": location}
+
+
+def make_handler(state_or_states):
     class Handler(BaseHTTPRequestHandler):
         server_version = "MedSupply"
 
@@ -226,19 +288,11 @@ def make_handler(state: AppState):
             self.wfile.write(body)
 
         def do_GET(self) -> None:
-            path = self.path.split("?")[0]
-            if path == "/":
-                self._send(200, render_page(state).encode("utf-8"), "text/html; charset=utf-8")
-            elif path == "/style.css":
-                css = (STATIC_DIR / "style.css").read_bytes()
-                self._send(200, css, "text/css; charset=utf-8")
-            elif path == "/api/report":
-                self._send(200, state.report.to_json().encode("utf-8"), "application/json")
-            else:
-                self._send(404, b"Not found", "text/plain; charset=utf-8")
+            self._send(*dispatch_get(state_or_states, self.path))
 
         def do_POST(self) -> None:
-            if self.path != "/approve":
+            parsed = urlsplit(self.path)
+            if parsed.path != "/approve":
                 self._send(404, b"Not found", "text/plain; charset=utf-8")
                 return
             try:
@@ -249,8 +303,7 @@ def make_handler(state: AppState):
                 self._send(413, b"Request too large", "text/plain; charset=utf-8")
                 return
             body = self.rfile.read(length).decode("utf-8", errors="replace")
-            state.approve(parse_qs(body, max_num_fields=10))
-            self._send(303, b"", "text/plain; charset=utf-8", {"Location": "/#transfers"})
+            self._send(*dispatch_post(state_or_states, self.path, body))
 
     return Handler
 
@@ -260,8 +313,11 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
-    state = AppState(seed=args.seed)
-    server = HTTPServer(("127.0.0.1", args.port), make_handler(state))
+    states = {
+        key: AppState(seed=args.seed, scenario=key)
+        for key in SCENARIOS
+    }
+    server = HTTPServer(("127.0.0.1", args.port), make_handler(states))
     print(f"Dashboard running at http://127.0.0.1:{args.port}  (Ctrl+C to stop)")
     try:
         server.serve_forever()

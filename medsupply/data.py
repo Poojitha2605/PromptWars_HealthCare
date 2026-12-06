@@ -160,3 +160,42 @@ def simulate(seed: int = 42, days: int = 90, today: date = DEFAULT_TODAY) -> Dat
     dataset = Dataset(today, facilities, medicines, batches, history)
     dataset.validate()
     return dataset
+
+
+def simulate_challenge(today: date = DEFAULT_TODAY) -> Dataset:
+    """Build the 3-facility A/B/C challenge scenario with Medicine X/Y/Z."""
+    facilities = [
+        Facility("A", "Facility A", 0, 0),
+        Facility("B", "Facility B", 30, 0),
+        Facility("C", "Facility C", 60, 0),
+    ]
+    medicines = [
+        Medicine("Medicine X", 5),
+        Medicine("Medicine Y", 4),
+        Medicine("Medicine Z", 6),
+    ]
+    batches = [
+        Batch("Medicine X", "A", 5, today + timedelta(days=120)),
+        Batch("Medicine X", "B", 100, today + timedelta(days=40)),
+        Batch("Medicine X", "C", 20, today + timedelta(days=120)),
+        Batch("Medicine Y", "A", 80, today + timedelta(days=50)),
+        Batch("Medicine Y", "B", 10, today + timedelta(days=120)),
+        Batch("Medicine Y", "C", 15, today + timedelta(days=120)),
+        Batch("Medicine Z", "A", 20, today + timedelta(days=120)),
+        Batch("Medicine Z", "B", 15, today + timedelta(days=120)),
+        Batch("Medicine Z", "C", 120, today + timedelta(days=60)),
+    ]
+    history = {
+        ("A", "Medicine X"): [1.25] * 90,
+        ("B", "Medicine X"): [2.0] * 90,
+        ("C", "Medicine X"): [1.0] * 90,
+        ("A", "Medicine Y"): [1.5] * 90,
+        ("B", "Medicine Y"): [3.0] * 90,
+        ("C", "Medicine Y"): [1.5] * 90,
+        ("A", "Medicine Z"): [2.0] * 90,
+        ("B", "Medicine Z"): [3.0] * 90,
+        ("C", "Medicine Z"): [1.5] * 90,
+    }
+    dataset = Dataset(today, facilities, medicines, batches, history)
+    dataset.validate()
+    return dataset
