@@ -178,9 +178,21 @@ class EngineTests(unittest.TestCase):
         report = analyze(ds)
         ax = next(a for a in report.alerts if a.facility == "A" and a.medicine == "Medicine X")
         self.assertAlmostEqual(ax.days_cover, 4.0, places=1)
+        alert_pairs = {(a.facility, a.medicine) for a in report.alerts}
+        self.assertTrue({("B", "Medicine Y"), ("C", "Medicine Y"), ("A", "Medicine Z"), ("B", "Medicine Z")}.issubset(alert_pairs))
         bx = next(e for e in report.expiry if e["facility"] == "B" and e["medicine"] == "Medicine X")
         self.assertGreater(bx["projected_waste"], 0)
-        self.assertTrue(any(t.from_facility == "B" and t.to_facility == "A" and t.medicine == "Medicine X" for t in report.transfers))
+        b_to_a = next(
+            t for t in report.transfers
+            if t.from_facility == "B" and t.to_facility == "A" and t.medicine == "Medicine X"
+        )
+        self.assertAlmostEqual(b_to_a.qty, 19, delta=2)
+        self.assertTrue(b_to_a.reason)
+
+    def test_default_network_simulation_has_calmer_alert_count(self):
+        report = analyze(simulate(seed=42))
+        self.assertGreaterEqual(len(report.alerts), 5)
+        self.assertLessEqual(len(report.alerts), 8)
 
 
 if __name__ == "__main__":
