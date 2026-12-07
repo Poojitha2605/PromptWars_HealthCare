@@ -143,7 +143,10 @@ def simulate(seed: int = 42, days: int = 90, today: date = DEFAULT_TODAY) -> Dat
             history[(fac.id, med.name)] = series
 
             recent = mean(series[-14:])
-            cover_days = rng.choice([2, 3, 4, 6, 10, 20, 40, 60, 90])
+            cover_days = rng.choices(
+                [2, 4, 8, 18, 25, 35, 50, 75, 110],
+                weights=[2, 2, 3, 12, 12, 10, 8, 6, 5],
+            )[0]
             total = max(1, int(recent * cover_days) + rng.randint(0, 5))
             parts = rng.randint(1, 3)
             weights = [rng.uniform(0.2, 1.0) for _ in range(parts)]
