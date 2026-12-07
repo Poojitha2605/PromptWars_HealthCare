@@ -1,5 +1,7 @@
-"""Decision intelligence: plain-language explanations (rule-based, works offline)."""
+"""Decision intelligence: plain-language explanations (template + optional LLM)."""
 from __future__ import annotations
+
+from .llm import rewrite_explanation
 
 
 def _trend_text(ratio: float) -> str:
@@ -31,15 +33,17 @@ def explain_alert(alert, lead_time_days: int, transfers: list, orders: list) -> 
     order = next((o for o in orders if o.facility == alert.facility and o.medicine == alert.medicine), None)
     if order:
         parts.append(f"Also place an order for {order.qty} units ({order.urgency.lower()} priority).")
-    return " ".join(parts)
+    return rewrite_explanation(" ".join(parts))
 
 
 def explain_expiry(facility_name: str, risk) -> str:
     b = risk.batch
     if risk.action == "DISCARD_EXPIRED":
-        return f"{b.qty} units of {b.medicine} at {facility_name} have expired and must be removed from stock."
-    return (
-        f"About {risk.projected_waste} of {b.qty} units of {b.medicine} at {facility_name} "
-        f"will not be used before {b.expiry.isoformat()} ({risk.days_to_expiry} days). "
-        "Prioritise use of this batch or transfer it to a facility with higher demand."
-    )
+        template = f"{b.qty} units of {b.medicine} at {facility_name} have expired and must be removed from stock."
+    else:
+        template = (
+            f"About {risk.projected_waste} of {b.qty} units of {b.medicine} at {facility_name} "
+            f"will not be used before {b.expiry.isoformat()} ({risk.days_to_expiry} days). "
+            "Prioritise use of this batch or transfer it to a facility with higher demand."
+        )
+    return rewrite_explanation(template)
