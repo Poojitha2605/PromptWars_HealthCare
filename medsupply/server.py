@@ -138,8 +138,31 @@ def _matrix_status(stock: int, demand: float, lead_time_days: int) -> tuple[str,
 
 def render_page(state: AppState) -> str:
     report = state.report
-    critical = sum(1 for a in report.alerts if a.severity == "CRITICAL")
-    warning = len(report.alerts) - critical
+    approved_inbound: dict[tuple[str, str], int] = {}
+    approved_outbound: dict[tuple[str, str], int] = {}
+    for t in report.transfers:
+        if t.status == "APPROVED":
+            in_key = (t.to_facility, t.medicine)
+            out_key = (t.from_facility, t.medicine)
+            approved_inbound[in_key] = approved_inbound.get(in_key, 0) + t.qty
+            approved_outbound[out_key] = approved_outbound.get(out_key, 0) + t.qty
+
+    critical = 0
+    warning = 0
+    for a in report.alerts:
+        eff_stock = a.stock + approved_inbound.get((a.facility, a.medicine), 0)
+        if a.daily_demand > 0:
+            lead = state.dataset.medicine(a.medicine).lead_time_days
+            eff_cover = days_of_cover(eff_stock, a.daily_demand)
+            if eff_cover < lead:
+                critical += 1
+            elif eff_cover < lead + RECEIVER_TRIGGER_DAYS:
+                warning += 1
+        elif a.severity == "CRITICAL":
+            critical += 1
+        else:
+            warning += 1
+
     pending = sum(1 for t in report.transfers if t.status == "PENDING_APPROVAL")
     waste = sum(x["projected_waste"] for x in report.expiry)
 
@@ -156,20 +179,20 @@ def render_page(state: AppState) -> str:
     for med in state.dataset.medicines:
         cells = [f'<th scope="row">{e(med.name)}</th>']
         for fac in state.dataset.facilities:
-            stock = state.dataset.stock(fac.id, med.name)
+            base_stock = state.dataset.stock(fac.id, med.name)
+            eff_stock = max(
+                0,
+                base_stock
+                + approved_inbound.get((fac.id, med.name), 0)
+                - approved_outbound.get((fac.id, med.name), 0),
+            )
             d = state.demand.get((fac.id, med.name), 0.0)
-            label, cls = _matrix_status(stock, d, med.lead_time_days)
+            label, cls = _matrix_status(eff_stock, d, med.lead_time_days)
             cells.append(
-                f'<td class="matrix-cell {cls}"><span class="qty">{stock}</span> '
+                f'<td class="matrix-cell {cls}"><span class="qty">{eff_stock}</span> '
                 f'<span class="badge {cls}">{label}</span></td>'
             )
         matrix_rows.append("".join(cells))
-
-    approved_inbound: dict[tuple[str, str], int] = {}
-    for t in report.transfers:
-        if t.status == "APPROVED":
-            key = (t.to_facility, t.medicine)
-            approved_inbound[key] = approved_inbound.get(key, 0) + t.qty
 
     alert_rows = []
     for a in report.alerts:
