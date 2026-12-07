@@ -180,6 +180,21 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('maxlength="300"', page)
         self.assertIn("What runs out first?", page)
 
+    def test_phase3_map_status_chip_open_critical_and_empty_states(self):
+        chal = AppState(seed=42, scenario="challenge")
+        page = render_page(chal)
+        self.assertIn("Challenge Example (A / B / C) - 3 facilities - 3 medicines - data as of", page)
+        self.assertIn('<svg role="img"', page)
+        self.assertIn("<title id=\"map-title\">", page)
+        self.assertIn("<desc id=\"map-desc\">", page)
+        self.assertIn('class="map-list"', page)
+        self.assertIn('class="open-explanation"', page)
+        self.assertIn("All clear &mdash; no new supplier orders needed.", page)
+        _, css_bytes, _, _ = dispatch_get(chal, "/style.css")
+        css = css_bytes.decode("utf-8")
+        self.assertIn(".kpi-expiry { border-top-color: var(--orange-text); }", css)
+        self.assertIn("@media (max-width: 40rem)", css)
+
 
 if __name__ == "__main__":
     unittest.main()

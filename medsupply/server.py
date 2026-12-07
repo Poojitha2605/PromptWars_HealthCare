@@ -139,7 +139,9 @@ class AppState:
         return True
 
 
-def _table(caption: str, headers: list, rows: list) -> str:
+def _table(caption: str, headers: list, rows: list, empty_message: str = "") -> str:
+    if not rows and empty_message:
+        return f'<p class="empty-state">All clear &mdash; {e(empty_message)}</p>'
     head = "".join(f'<th scope="col">{e(h)}</th>' for h in headers)
     body = "".join(f"<tr>{row}</tr>" for row in rows)
     return (
@@ -147,6 +149,107 @@ def _table(caption: str, headers: list, rows: list) -> str:
         f"<table><caption>{e(caption)}</caption><thead><tr>{head}</tr></thead>"
         f"<tbody>{body}</tbody></table></div>"
     )
+
+
+def _render_network_map(state: AppState) -> str:
+    """Render an inline SVG map of facilities and proposed transfers plus text list."""
+    facilities = state.dataset.facilities
+    transfers = state.report.transfers
+    critical_pairs = {(a.facility, a.medicine) for a in state.report.alerts if a.severity == "CRITICAL"}
+
+    width, height = 680.0, 300.0
+    pad_x, pad_y = 95.0, 55.0
+    xs = [f.x_km for f in facilities] or [0.0]
+    ys = [f.y_km for f in facilities] or [0.0]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    span_x = max_x - min_x
+    span_y = max_y - min_y
+
+    coords: dict[str, tuple[float, float]] = {}
+    for f in facilities:
+        nx = width / 2.0 if span_x == 0 else pad_x + ((f.x_km - min_x) / span_x) * (width - 2 * pad_x)
+        ny = height / 2.0 if span_y == 0 else pad_y + ((max_y - f.y_km) / span_y) * (height - 2 * pad_y)
+        coords[f.id] = (round(nx, 1), round(ny, 1))
+
+    pair_counts: dict[tuple[str, str], int] = {}
+    edges_svg = []
+    list_items = []
+    for t in transfers:
+        x1, y1 = coords[t.from_facility]
+        x2, y2 = coords[t.to_facility]
+        dx, dy = x2 - x1, y2 - y1
+        length = (dx * dx + dy * dy) ** 0.5 or 1.0
+        ux, uy = dx / length, dy / length
+        # Offset start/end by node radius and curve multiple edges between the same pair.
+        sx, sy = x1 + ux * 16, y1 + uy * 16
+        ex, ey = x2 - ux * 18, y2 - uy * 18
+        pair = tuple(sorted((t.from_facility, t.to_facility)))
+        idx = pair_counts.get(pair, 0)
+        pair_counts[pair] = idx + 1
+        sign = 1 if t.from_facility < t.to_facility else -1
+        curve_offset = sign * (22 + idx * 18)
+        mx = (sx + ex) / 2.0 - uy * curve_offset
+        my = (sy + ey) / 2.0 + ux * curve_offset
+        lx = (sx + 2 * mx + ex) / 4.0
+        ly = (sy + 2 * my + ey) / 4.0
+
+        urgent = (not t.arrives_before_stockout) or ((t.to_facility, t.medicine) in critical_pairs)
+        cls = "transfer-line urgent" if urgent else "transfer-line normal"
+        marker = "url(#arrow-urgent)" if urgent else "url(#arrow-normal)"
+        edges_svg.append(
+            f'<path d="M {sx:.1f} {sy:.1f} Q {mx:.1f} {my:.1f} {ex:.1f} {ey:.1f}" '
+            f'class="{cls}" marker-end="{marker}" />'
+            f'<text x="{lx:.1f}" y="{ly - 4:.1f}" class="edge-label">'
+            f"{e(t.id)}: {t.qty}u</text>"
+        )
+        urgency_note = "Urgent" if urgent else "Standard"
+        list_items.append(
+            f'<li><span class="badge {"critical" if urgent else "surplus"}">{urgency_note}</span> '
+            f"<strong>{e(t.id)}</strong>: {t.qty} units of {e(t.medicine)} from "
+            f"{e(state.facility_name(t.from_facility))} to {e(state.facility_name(t.to_facility))} "
+            f"({t.distance_km:g} km, {t.transit_days} day(s))</li>"
+        )
+
+    nodes_svg = []
+    for f in facilities:
+        cx, cy = coords[f.id]
+        nodes_svg.append(
+            f'<g class="map-node"><circle cx="{cx}" cy="{cy}" r="12" class="node-circle" />'
+            f'<text x="{cx}" y="{cy + 4}" class="node-id">{e(f.id)}</text>'
+            f'<text x="{cx}" y="{cy + 27}" class="node-label">{e(f.name)}</text></g>'
+        )
+
+    desc = (
+        f"Map of {len(facilities)} healthcare facilities and {len(transfers)} proposed transfer arrows. "
+        "See the accessible list beside the map for full transfer details."
+    )
+    svg = (
+        '<svg role="img" aria-labelledby="map-title map-desc" viewBox="0 0 680 300" class="network-map">'
+        '<title id="map-title">Facility supply network map</title>'
+        f'<desc id="map-desc">{e(desc)}</desc>'
+        '<defs>'
+        '<marker id="arrow-normal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
+        '<path d="M 0 1 L 10 5 L 0 9 z" class="arrow-head normal" /></marker>'
+        '<marker id="arrow-urgent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
+        '<path d="M 0 1 L 10 5 L 0 9 z" class="arrow-head urgent" /></marker>'
+        "</defs>"
+        + "".join(edges_svg)
+        + "".join(nodes_svg)
+        + "</svg>"
+    )
+    alt_list = (
+        '<ul class="map-list">' + "".join(list_items) + "</ul>"
+        if list_items
+        else '<p class="empty-state">All clear &mdash; no transfers proposed on the network map.</p>'
+    )
+    legend = (
+        '<p class="map-legend">'
+        '<span class="badge surplus">Standard transfer</span> '
+        '<span class="badge critical">Urgent / critical transfer</span>'
+        "</p>"
+    )
+    return f'<div class="map-grid"><div class="map-canvas">{svg}{legend}</div><div class="map-alt">{alt_list}</div></div>'
 
 
 def _td(value) -> str:
@@ -203,6 +306,7 @@ def render_page(state: AppState) -> str:
             approved_inbound[key] = approved_inbound.get(key, 0) + t.qty
 
     alert_rows = []
+    open_critical = 0
     for a in report.alerts:
         badge = "Critical" if a.severity == "CRITICAL" else "Warning"
         inbound = approved_inbound.get((a.facility, a.medicine), 0)
@@ -222,11 +326,16 @@ def render_page(state: AppState) -> str:
             f'optimum="{max_cover}" value="{val:g}" aria-label="{e(cover_label)}">'
             f"{e(cover_label)}</meter></td>"
         )
+        if a.severity == "CRITICAL" and open_critical < 3:
+            open_critical += 1
+            expl_cell = f'<td><p class="open-explanation">{e(a.explanation)}</p></td>'
+        else:
+            expl_cell = f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
         alert_rows.append(
             f'<td><span class="badge {a.severity.lower()}">{badge}</span>{coverage_tag}</td>'
             + _td(a.facility_name) + _td(a.medicine) + _td(a.stock)
             + cover_cell + _td(a.stockout_date)
-            + f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
+            + expl_cell
         )
 
     transfer_rows = []
@@ -310,14 +419,17 @@ def render_page(state: AppState) -> str:
 <a class="skip-link" href="#main">Skip to main content</a>
 <header class="site-header">
 <div class="header-inner">
+<div class="header-top">
 <h1>Medicine Supply Intelligence</h1>
-<p class="subtitle">Simulated data as of {e(report.today)} ({e(SCENARIOS[state.scenario])}). Transfers are proposals only and need approval by authorised personnel.</p>
+<p class="status-chip">{e(SCENARIOS[state.scenario])} - {len(state.dataset.facilities)} facilities - {len(state.dataset.medicines)} medicines - data as of {e(report.today)}</p>
+</div>
+<p class="subtitle">Transfers are proposals only and need approval by authorised personnel.</p>
 <nav aria-label="Scenario switcher"><ul class="scenario-tabs">{scenario_links}</ul></nav>
 <nav aria-label="Page sections" class="section-nav"><ul>
 <li><a href="#summary">Summary</a></li><li><a href="#matrix">Stock matrix</a></li>
-<li><a href="#alerts">Stock alerts</a></li><li><a href="#transfers">Transfers</a></li>
-<li><a href="#expiry">Expiry</a></li><li><a href="#orders">Procurement</a></li>
-<li><a href="#assistant">Assistant</a></li></ul></nav>
+<li><a href="#map">Network map</a></li><li><a href="#alerts">Stock alerts</a></li>
+<li><a href="#transfers">Transfers</a></li><li><a href="#expiry">Expiry</a></li>
+<li><a href="#orders">Procurement</a></li><li><a href="#assistant">Assistant</a></li></ul></nav>
 </div>
 </header>
 <main id="main">
@@ -332,23 +444,27 @@ def render_page(state: AppState) -> str:
 </ul></section>
 <section id="matrix" aria-labelledby="matrix-h"><h2 id="matrix-h">Facility &times; Medicine stock matrix</h2>
 <p>Usable stock across every facility with status labels (Critical, Warning, Healthy, Surplus).</p>
-{_table("Facility stock matrix", matrix_headers, matrix_rows)}
+{_table("Facility stock matrix", matrix_headers, matrix_rows, "no stock records to display.")}
+</section>
+<section id="map" aria-labelledby="map-h"><h2 id="map-h">Supply network map</h2>
+<p>Facility locations and proposed redistribution routes across the region.</p>
+{_render_network_map(state)}
 </section>
 <section id="alerts" aria-labelledby="alerts-h"><h2 id="alerts-h">Predicted stockouts</h2>
 <p>Medicines expected to run out before a new order could arrive, soonest first.</p>
-{_table("Predicted stockouts", ["Severity", "Facility", "Medicine", "Stock", "Days of cover", "Stockout date", "Explanation"], alert_rows)}
+{_table("Predicted stockouts", ["Severity", "Facility", "Medicine", "Stock", "Days of cover", "Stockout date", "Explanation"], alert_rows, "no predicted stockouts.")}
 </section>
 <section id="transfers" aria-labelledby="transfers-h"><h2 id="transfers-h">Proposed redistribution</h2>
 <p>Surplus stock matched to facilities facing shortages. Enter your name and approve to authorise a transfer.</p>
-{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status", "Explanation"], transfer_rows)}
+{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status", "Explanation"], transfer_rows, "no redistribution transfers needed.")}
 </section>
 <section id="expiry" aria-labelledby="expiry-h"><h2 id="expiry-h">Expiry risks</h2>
 <p>Batches projected not to be fully used before they expire.</p>
-{_table("Expiry risks", ["Facility", "Medicine", "Units in batch", "Expiry date", "Days left", "Units at risk", "Recommended action", "Details"], expiry_rows)}
+{_table("Expiry risks", ["Facility", "Medicine", "Units in batch", "Expiry date", "Days left", "Units at risk", "Recommended action", "Details"], expiry_rows, "no batches at risk of expiry waste.")}
 </section>
 <section id="orders" aria-labelledby="orders-h"><h2 id="orders-h">Procurement plan</h2>
 <p>Recommended purchases after counting stock and proposed incoming transfers.</p>
-{_table("Purchase recommendations", ["Urgency", "Facility", "Medicine", "Order units", "Reorder point", "Stock position", "Lead time"], order_rows)}
+{_table("Purchase recommendations", ["Urgency", "Facility", "Medicine", "Order units", "Reorder point", "Stock position", "Lead time"], order_rows, "no new supplier orders needed.")}
 </section>
 <section id="assistant" aria-labelledby="assistant-h"><h2 id="assistant-h">Ask the assistant</h2>
 <div class="assistant-card">
