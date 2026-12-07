@@ -23,16 +23,23 @@ python -m unittest discover -s tests -v   # run the tests
 
 | Challenge feature | What it does | Code |
 |---|---|---|
-| Predictive stockout intelligence | Forecasts daily demand per medicine per facility and computes days of cover and the predicted stockout date | `medsupply/forecast.py`, `medsupply/engine.py` |
+| Predictive stockout intelligence | Forecasts daily demand (with a 90% confidence range) per medicine per facility and computes days of cover and predicted stockout date | `medsupply/forecast.py`, `medsupply/engine.py` |
 | Medicine expiry intelligence | Consumes each batch first-expiry-first-out at the forecast rate and flags units that will expire unused | `medsupply/expiry.py` |
-| Smart resource redistribution | Matches surplus donors to predicted shortages under shelf-life, transport and donor-buffer constraints | `medsupply/redistribution.py` |
+| Smart resource redistribution | Matches surplus donors to predicted shortages under shelf-life, transport, cold-chain and donor-buffer constraints, with approve/reject workflow | `medsupply/redistribution.py` |
 | Intelligent procurement planning | Reorder point and order quantity from demand, stock, incoming transfers and lead time | `medsupply/procurement.py` |
-| AI decision intelligence | Explains why a shortage may occur, who is affected and which action reduces the risk | `medsupply/explain.py`, `medsupply/llm.py` |
+| AI decision intelligence | Explains why a shortage may occur, flags cold-chain needs, and answers grounded coordinator questions | `medsupply/explain.py`, `medsupply/llm.py` |
 
 ## Where is the AI?
 
-1. **Seasonal time-series forecasting (`medsupply/forecast.py`):** Demand is predicted by default using Holt-Winters seasonal exponential smoothing over level, damped trend, and a 7-day weekday pattern (`forecast_seasonal`), automatically falling back to a 14-day linearly weighted moving average (`forecast_wma`) for short or non-positive histories.
-2. **Optional LLM explanation layer (`medsupply/llm.py` + `medsupply/explain.py`):** When `GEMINI_API_KEY` is set in the environment, the platform calls the Gemini API over Python's standard-library `urllib.request` (using the `x-goog-api-key` header) to rewrite computed fact summaries into clearer plain language. A strict numeric guardrail (`numbers_preserved`) rejects any response that alters, adds, or drops numbers, and any missing key or error falls back seamlessly to deterministic templates. All forecasting, expiry, redistribution, and procurement math stays 100% deterministic and auditable.
+1. **Seasonal time-series forecasting (`medsupply/forecast.py`):** Demand is predicted by default using Holt-Winters seasonal exponential smoothing over level, damped trend, and a 7-day weekday pattern (`forecast_seasonal`) with a 90% confidence range (`low`/`high`), automatically falling back to a 14-day linearly weighted moving average (`forecast_wma`) for short or non-positive histories.
+2. **Optional LLM explanation & assistant layer (`medsupply/llm.py` + `medsupply/explain.py`):** When `GEMINI_API_KEY` is set in the environment, the platform calls the Gemini API over Python's standard-library `urllib.request` (using the `x-goog-api-key` header and a 10-second timeout) to rewrite computed fact summaries (`rewrite_explanation`) and answer coordinator questions grounded strictly in the report JSON (`answer_question`). Strict numeric guardrails (`numbers_preserved` / `_numbers_grounded`) reject any response that alters or invents numbers, and any missing key, failure, or timeout falls back seamlessly to deterministic templates and rule-based Q&A (`answer_offline`).
+
+To enable the optional Gemini layer locally without committing any key:
+
+```bash
+export GEMINI_API_KEY="your-key-here"
+python3 -m medsupply.server
+```
 
 ## Approach and logic
 
@@ -48,11 +55,11 @@ python -m unittest discover -s tests -v   # run the tests
 - A batch qualifies only if it will still have at least 30 days of shelf life on arrival and the receiver can realistically consume the quantity before it expires.
 - Transit time comes from distance at roughly 320 km per day. The proposal states whether it arrives before the predicted stockout.
 - Donors with projected expiry waste are preferred (using stock that would otherwise be lost), then nearest first. Neediest receivers are served first.
-- Every proposal starts as `PENDING_APPROVAL`.
+- Every proposal starts as `PENDING_APPROVAL` and can be `APPROVED` or `REJECTED` only by a named reviewer. Cold-chain medicines (`Insulin Glargine`, `Heparin 5000IU`) are flagged as requiring refrigerated transport.
 
 **5. Procurement.** `reorder point = demand x (lead time + 5 days)`. If stock position (stock plus proposed incoming transfers) is at or below it, recommend `demand x (lead time + 30 days) - stock position`, with urgency Critical, High or Routine.
 
-**6. Explanations.** Deterministic templates capture all computed facts offline, and `medsupply/llm.py` optionally rewrites them with Gemini when `GEMINI_API_KEY` is present without ever altering any numbers.
+**6. Explanations and Assistant.** Deterministic templates capture all computed facts offline, and `medsupply/llm.py` optionally rewrites explanations or answers coordinator questions with Gemini when `GEMINI_API_KEY` is present without ever changing or inventing numbers.
 
 ## Worked example (from the challenge)
 
@@ -66,7 +73,15 @@ This scenario is covered by `tests/test_core.py` (`test_challenge_example`).
 
 ## Dashboard
 
-`python -m medsupply.server` serves a single-page dashboard with a whitelisted `?scenario=` switcher (`network` default or `challenge` A/B/C example with isolated per-scenario state), linked KPI summary cards, a Facility × Medicine stock matrix (showing quantities and Critical/Warning/Healthy/Surplus status words), predicted stockouts (with days-of-cover `<meter>` bars, `"Why?"` explanations, and `"Covered by approved transfer (+N units inbound)"` badges once approved), proposed transfers (with `"Why?"` explanations and an approval form), expiry risks, and the procurement plan. `/api/report` returns the same report as JSON.
+`python -m medsupply.server` serves a single-page dashboard featuring:
+- A tinted header with a status chip (`Scenario - N facilities - N medicines - data as of DATE`), pill section navigation, and a whitelisted `?scenario=` switcher (`network` default or `challenge` A/B/C example with isolated per-scenario state).
+- Color-coded KPI summary cards linked directly to their sections, updating live when transfers are approved.
+- A **Facility × Medicine stock matrix** at the top showing usable quantities and text status labels (`Critical`, `Warning`, `Healthy`, `Surplus`), updated live as transfers are approved.
+- An **inline SVG network map** plotted from facility `(x_km, y_km)` coordinates with normal vs. urgent transfer arrows and an accessible text-list alternative.
+- **Predicted stockouts** with `<meter>` days-of-cover bars, openly displayed explanations for the top 3 critical alerts (`"Why?"` expanders for the rest), and `"Covered by approved transfer (+N units inbound)"` badges once covered.
+- **Proposed redistribution** with `"Why?"` explanations, `"Needs cold-chain transport"` badges for Insulin Glargine and Heparin, and a CSRF-protected Approve / Reject form requiring a named reviewer.
+- **Expiry risks**, **Procurement plan**, a timestamped **Activity log** (`T001 approved/rejected by NAME at TIME`), and **"Ask the assistant"** (CSRF-protected, 300-character limit, suggested-question buttons, grounded on report JSON or rule-based offline).
+- `/api/report` returns the active scenario report as JSON.
 
 ## Security
 
@@ -83,7 +98,7 @@ Semantic HTML (`lang`, landmarks, headings, skip link, table captions, `scope` h
 
 ## Testing
 
-39 unit tests covering seasonal forecasting and WMA fallback, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, mocked Gemini LLM rewriting and fallback guardrails, data validation, reproducibility, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow, transfer explanations, scenario whitelisting/isolation, stock matrix, cover meter, approved coverage tags, and CSS/KPI checks).
+49 unit tests covering seasonal forecasting (with confidence range) and WMA fallback, expiry, redistribution (including the challenge example, shelf-life blocking, donor buffer, and cold-chain flags), procurement, approval/rejection rules, mocked Gemini LLM rewriting/Q&A with 10-second timeout and fallback guardrails, data validation, reproducibility, calmer default simulation, report generation, and the dashboard (escaping, accessibility structure, CSRF, approve/reject flow, live matrix/KPI updates, activity log, assistant form/limits, transfer explanations, scenario whitelisting/isolation, stock matrix, SVG network map, cover meter, open critical explanations, approved coverage tags, empty states, and CSS/KPI checks).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -127,4 +142,4 @@ tests/
 
 - The forecaster uses classical seasonal exponential smoothing (with WMA fallback); with real data it could be benchmarked against SARIMA or ML models.
 - Dashboard state is in memory and resets on restart; a real system would persist approvals with an audit trail.
-- Transfers use straight-line distance rather than real road networks and cold-chain constraints.
+- Transfers use straight-line distance rather than road networks or vehicle capacity constraints (cold-chain medicines are flagged for refrigerated transport).
