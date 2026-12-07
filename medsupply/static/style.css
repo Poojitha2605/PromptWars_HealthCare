@@ -273,6 +273,38 @@ button:hover { background: var(--accent-hover); }
 details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 details p { margin: 0.5rem 0 0; max-width: 40rem; }
 
+.assistant-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  padding: 1rem 1.15rem;
+  box-shadow: var(--shadow);
+}
+.assistant-form label { display: block; font-weight: 600; margin-bottom: 0.4rem; }
+.assistant-input-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.assistant-input-row input[type="text"] { flex: 1 1 18rem; min-width: 12rem; }
+.suggested-questions { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.75rem; }
+.chip-form { display: inline; }
+.chip-btn {
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 500;
+  padding: 0.3rem 0.8rem;
+  min-height: 2.25rem;
+}
+.chip-btn:hover { background: var(--row-hover); border-color: var(--accent); }
+.assistant-reply {
+  margin-top: 0.9rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.45rem;
+  background: var(--surface-alt);
+  border-left: 4px solid var(--accent);
+}
+.assistant-reply p { margin: 0.25rem 0; }
+
 footer { color: var(--muted); font-size: 0.9rem; border-top: 1px solid var(--border); margin-top: 2.5rem; }
 
 @media (prefers-reduced-motion: reduce) {

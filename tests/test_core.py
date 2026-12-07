@@ -48,10 +48,20 @@ class ForecastTests(unittest.TestCase):
 
     def test_seasonal_captures_weekday_pattern(self):
         pattern = [10.0, 10.0, 10.0, 10.0, 10.0, 2.0, 2.0] * 6
-        weekday_forecast = forecast_demand(pattern).daily_demand
-        weekend_forecast = forecast_demand(pattern + [10.0] * 5).daily_demand
-        self.assertAlmostEqual(weekday_forecast, 10.0, places=1)
-        self.assertAlmostEqual(weekend_forecast, 2.0, places=1)
+        weekday_forecast = forecast_demand(pattern)
+        weekend_forecast = forecast_demand(pattern + [10.0] * 5)
+        self.assertAlmostEqual(weekday_forecast.daily_demand, 10.0, places=1)
+        self.assertAlmostEqual(weekend_forecast.daily_demand, 2.0, places=1)
+        self.assertLessEqual(weekday_forecast.low, weekday_forecast.daily_demand)
+        self.assertGreaterEqual(weekday_forecast.high, weekday_forecast.daily_demand)
+
+    def test_confidence_range_reflects_variability(self):
+        flat = forecast_demand([4.0] * 28)
+        self.assertEqual(flat.low, flat.daily_demand)
+        self.assertEqual(flat.high, flat.daily_demand)
+        noisy = forecast_demand([3.0, 7.0, 4.0, 6.0, 3.5, 6.5, 5.0, 6.0, 4.0, 8.0, 3.0, 7.0, 4.0, 8.0] * 2)
+        self.assertLess(noisy.low, noisy.daily_demand)
+        self.assertGreater(noisy.high, noisy.daily_demand)
 
     def test_short_or_zero_history_falls_back_to_wma(self):
         short = [3.0, 4.0, 5.0, 6.0, 7.0]

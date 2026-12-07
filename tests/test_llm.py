@@ -5,11 +5,11 @@ from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 from urllib.error import URLError
 
-from medsupply.data import Batch
-from medsupply.engine import StockAlert
+from medsupply.data import Batch, simulate_challenge
+from medsupply.engine import StockAlert, analyze
 from medsupply.expiry import ExpiryRisk
-from medsupply.explain import explain_alert, explain_expiry
-from medsupply.llm import numbers_preserved, rewrite_explanation
+from medsupply.explain import answer_offline, answer_report_question, explain_alert, explain_expiry
+from medsupply.llm import DEFAULT_TIMEOUT, answer_question, numbers_preserved, rewrite_explanation
 
 
 def _mock_response(text: str):
@@ -48,6 +48,8 @@ class LLMExplanationTests(unittest.TestCase):
         req = mock_open.call_args.args[0]
         self.assertNotIn("fake-test-key", req.full_url)
         self.assertEqual(req.get_header("X-goog-api-key"), "fake-test-key")
+        self.assertEqual(mock_open.call_args.kwargs["timeout"], 10.0)
+        self.assertEqual(DEFAULT_TIMEOUT, 10.0)
 
     def test_rejects_rewrite_when_numbers_change(self):
         template = "Facility A holds 5 units and needs 19 units transferred."
@@ -102,6 +104,28 @@ class LLMExplanationTests(unittest.TestCase):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "fake-test-key"}, clear=False):
             with patch("medsupply.llm.urllib.request.urlopen", return_value=_mock_response(rewritten_expiry)):
                 self.assertEqual(explain_expiry("Facility B", risk), rewritten_expiry)
+
+    def test_assistant_question_grounding_and_offline_rules(self):
+        report = analyze(simulate_challenge())
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIn("Facility A", answer_offline("What runs out first?", report))
+            self.assertIn("T001", answer_offline("Why was this transfer proposed?", report))
+            self.assertIn("Medicine X", answer_offline("Which stock is expiring soon?", report))
+
+        grounded = "Facility A runs out of Medicine X in 4 days (5 units left)."
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "fake-test-key"}, clear=False):
+            with patch("medsupply.llm.urllib.request.urlopen", return_value=_mock_response(grounded)) as mock_open:
+                ans = answer_report_question("What runs out first?", report)
+            self.assertEqual(ans, grounded)
+            self.assertEqual(mock_open.call_args.kwargs["timeout"], 10.0)
+
+            hallucinated = "Facility A runs out in 999 days with 888 units."
+            with patch("medsupply.llm.urllib.request.urlopen", return_value=_mock_response(hallucinated)):
+                fallback = answer_question("What runs out first?", report.to_json(), "fallback-text")
+            self.assertEqual(fallback, "fallback-text")
+
+            with patch("medsupply.llm.urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+                self.assertEqual(answer_question("What runs out first?", report.to_json(), "fallback-text"), "fallback-text")
 
 
 if __name__ == "__main__":

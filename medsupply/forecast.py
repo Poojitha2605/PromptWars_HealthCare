@@ -11,12 +11,15 @@ ALPHA = 0.25  # level smoothing
 BETA = 0.1  # trend smoothing
 GAMMA = 0.2  # weekday seasonal smoothing
 PHI = 0.8  # damped trend factor
+Z_90 = 1.645  # 90% two-sided normal interval multiplier
 
 
 @dataclass(frozen=True)
 class Forecast:
     daily_demand: float  # expected units per day
     trend_ratio: float  # last 14 days vs the 14 days before (1.0 = flat)
+    low: float = 0.0  # lower bound of 90% confidence range
+    high: float = 0.0  # upper bound of 90% confidence range
 
 
 def _trend_ratio(history: list) -> float:
@@ -28,16 +31,27 @@ def _trend_ratio(history: list) -> float:
     return max(0.5, min(2.0, mean(history[-WINDOW:]) / prior))
 
 
+def _confidence_range(pred: float, residuals: list) -> tuple[float, float]:
+    if not residuals:
+        return round(pred, 3), round(pred, 3)
+    sigma = (sum(r * r for r in residuals) / len(residuals)) ** 0.5
+    low = max(0.0, pred - Z_90 * sigma)
+    high = max(low, pred + Z_90 * sigma)
+    return round(low, 3), round(high, 3)
+
+
 def forecast_wma(history: list) -> Forecast:
     """Fallback forecaster: linearly weighted moving average with damped trend."""
     if not history:
-        return Forecast(0.0, 1.0)
+        return Forecast(0.0, 1.0, 0.0, 0.0)
     recent = history[-WINDOW:]
     weights = range(1, len(recent) + 1)
     wma = sum(w * v for w, v in zip(weights, recent)) / sum(weights)
     ratio = _trend_ratio(history)
     damped = 1 + 0.5 * (ratio - 1)
-    return Forecast(round(max(0.0, wma * damped), 3), round(ratio, 3))
+    pred = max(0.0, wma * damped)
+    low, high = _confidence_range(pred, [v - wma for v in recent])
+    return Forecast(round(pred, 3), round(ratio, 3), low, high)
 
 
 def forecast_seasonal(history: list, horizon: int = 1) -> Forecast:
@@ -63,12 +77,15 @@ def forecast_seasonal(history: list, horizon: int = 1) -> Forecast:
     if any(s <= 0 for s in seasonal):
         return forecast_wma(history)
 
+    residuals = []
     for t in range(SEASON, len(history)):
         y = history[t]
         s_idx = t % SEASON
         s_prev = seasonal[s_idx]
+        one_step = (level + PHI * trend) * s_prev
         if s_prev <= 0 or level + PHI * trend <= 0:
             return forecast_wma(history)
+        residuals.append(y - one_step)
         new_level = ALPHA * (y / s_prev) + (1 - ALPHA) * (level + PHI * trend)
         if new_level <= 0:
             return forecast_wma(history)
@@ -79,8 +96,9 @@ def forecast_seasonal(history: list, horizon: int = 1) -> Forecast:
     damped_steps = sum(PHI**k for k in range(1, max(1, horizon) + 1))
     s_target = seasonal[(len(history) + max(1, horizon) - 1) % SEASON]
     pred = max(0.0, (level + damped_steps * trend) * s_target)
+    low, high = _confidence_range(pred, residuals[-WINDOW:])
     ratio = _trend_ratio(history)
-    return Forecast(round(pred, 3), round(ratio, 3))
+    return Forecast(round(pred, 3), round(ratio, 3), low, high)
 
 
 def forecast_demand(history: list, horizon: int = 1, use_seasonal: bool = True) -> Forecast:

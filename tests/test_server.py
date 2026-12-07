@@ -1,4 +1,6 @@
+import os
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode
 
 from medsupply.server import AppState, dispatch_get, dispatch_post, render_page, resolve_scenario
@@ -148,6 +150,35 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("prefers-color-scheme: dark", css)
         self.assertIn("font-variant-numeric: tabular-nums", css)
         self.assertIn("tbody tr:hover", css)
+
+    def test_assistant_form_csrf_limits_and_escaping(self):
+        chal = AppState(seed=42, scenario="challenge")
+        # Bad CSRF rejected
+        bad = urlencode({"token": "wrong", "question": "What runs out first?"})
+        status, _, _, headers = dispatch_post(chal, "/ask", bad)
+        self.assertEqual(status, 303)
+        self.assertIn("#assistant", headers["Location"])
+        self.assertEqual(chal.assistant_answer, "")
+        self.assertIn('role="alert"', render_page(chal))
+
+        # >300 chars rejected
+        too_long = urlencode({"token": chal.token, "question": "x" * 301})
+        dispatch_post(chal, "/ask", too_long)
+        self.assertEqual(chal.assistant_answer, "")
+        self.assertIn("300 characters or fewer", render_page(chal))
+
+        # Valid question + XSS escaping in both question and LLM reply
+        xss_q = '<script>alert(1)</script> What runs out first?'
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("medsupply.server.answer_report_question", return_value='<img src=x onerror=alert(1)> Facility A'):
+                dispatch_post(chal, "/ask", urlencode({"token": chal.token, "question": xss_q}))
+        page = render_page(chal)
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertNotIn("<img src=x", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", page)
+        self.assertIn('maxlength="300"', page)
+        self.assertIn("What runs out first?", page)
 
 
 if __name__ == "__main__":

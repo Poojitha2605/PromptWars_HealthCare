@@ -18,8 +18,17 @@ from urllib.parse import parse_qs, urlsplit
 
 from .data import simulate, simulate_challenge
 from .engine import Report, analyze
+from .explain import answer_report_question
 from .forecast import days_of_cover, forecast_demand
 from .redistribution import DONOR_BUFFER_DAYS, RECEIVER_TRIGGER_DAYS, approve_transfer
+
+MAX_QUESTION_CHARS = 300
+SUGGESTED_QUESTIONS = (
+    "What runs out first?",
+    "Why was this transfer proposed?",
+    "Which stock is expiring soon?",
+    "What should we order?",
+)
 
 SCENARIOS = {
     "network": "Simulated Network (5 facilities)",
@@ -79,6 +88,8 @@ class AppState:
         self.token = secrets.token_urlsafe(16)
         self.flash = ""
         self.flash_is_error = False
+        self.assistant_question = ""
+        self.assistant_answer = ""
 
     def facility_name(self, facility_id: str) -> str:
         return self.dataset.facility(facility_id).name
@@ -87,10 +98,30 @@ class AppState:
         self.flash = message
         self.flash_is_error = is_error
 
+    def _valid_token(self, form: dict) -> bool:
+        token = form.get("token", [""])[0]
+        return hmac.compare_digest(token.encode(), self.token.encode())
+
+    def ask(self, form: dict) -> bool:
+        """Answer a coordinator question from parsed POST form data."""
+        if not self._valid_token(form):
+            self._set_flash("The form expired or was invalid. Reload the page and try again.", True)
+            return False
+        question = form.get("question", [""])[0].strip()
+        if not question:
+            self._set_flash("Please enter a question for the assistant.", True)
+            return False
+        if len(question) > MAX_QUESTION_CHARS:
+            self._set_flash(f"Question must be {MAX_QUESTION_CHARS} characters or fewer.", True)
+            return False
+        self.assistant_question = question
+        self.assistant_answer = answer_report_question(question, self.report)
+        self._set_flash("Assistant response ready.", False)
+        return True
+
     def approve(self, form: dict) -> bool:
         """Approve a transfer from parsed form data. Returns True on success."""
-        token = form.get("token", [""])[0]
-        if not hmac.compare_digest(token.encode(), self.token.encode()):
+        if not self._valid_token(form):
             self._set_flash("The form expired or was invalid. Reload the page and try again.", True)
             return False
         transfer_id = form.get("transfer_id", [""])[0]
@@ -252,6 +283,21 @@ def render_page(state: AppState) -> str:
         for key, label in SCENARIOS.items()
     )
 
+    suggested_forms = "".join(
+        f'<form method="post" action="/ask?scenario={state.scenario}" class="chip-form">'
+        f'<input type="hidden" name="token" value="{e(state.token)}">'
+        f'<input type="hidden" name="question" value="{e(q)}">'
+        f'<button type="submit" class="chip-btn">{e(q)}</button></form>'
+        for q in SUGGESTED_QUESTIONS
+    )
+    assistant_reply_html = ""
+    if state.assistant_answer:
+        assistant_reply_html = (
+            '<div class="assistant-reply" role="region" aria-label="Assistant answer">'
+            f'<p class="muted"><strong>Question:</strong> {e(state.assistant_question)}</p>'
+            f'<p>{e(state.assistant_answer)}</p></div>'
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -270,7 +316,8 @@ def render_page(state: AppState) -> str:
 <nav aria-label="Page sections" class="section-nav"><ul>
 <li><a href="#summary">Summary</a></li><li><a href="#matrix">Stock matrix</a></li>
 <li><a href="#alerts">Stock alerts</a></li><li><a href="#transfers">Transfers</a></li>
-<li><a href="#expiry">Expiry</a></li><li><a href="#orders">Procurement</a></li></ul></nav>
+<li><a href="#expiry">Expiry</a></li><li><a href="#orders">Procurement</a></li>
+<li><a href="#assistant">Assistant</a></li></ul></nav>
 </div>
 </header>
 <main id="main">
@@ -302,6 +349,20 @@ def render_page(state: AppState) -> str:
 <section id="orders" aria-labelledby="orders-h"><h2 id="orders-h">Procurement plan</h2>
 <p>Recommended purchases after counting stock and proposed incoming transfers.</p>
 {_table("Purchase recommendations", ["Urgency", "Facility", "Medicine", "Order units", "Reorder point", "Stock position", "Lead time"], order_rows)}
+</section>
+<section id="assistant" aria-labelledby="assistant-h"><h2 id="assistant-h">Ask the assistant</h2>
+<div class="assistant-card">
+<form method="post" action="/ask?scenario={state.scenario}" class="assistant-form">
+<input type="hidden" name="token" value="{e(state.token)}">
+<label for="assistant-q">Ask about stockouts, transfers, expiry, or orders (max {MAX_QUESTION_CHARS} characters)</label>
+<div class="assistant-input-row">
+<input id="assistant-q" name="question" type="text" maxlength="{MAX_QUESTION_CHARS}" required placeholder="e.g. What runs out first?">
+<button type="submit">Ask assistant</button>
+</div>
+</form>
+<div class="suggested-questions" aria-label="Suggested questions">{suggested_forms}</div>
+{assistant_reply_html}
+</div>
 </section>
 </main>
 <footer><p>Simulated data for demonstration. Not for clinical use.</p></footer>
@@ -342,12 +403,17 @@ def dispatch_post(state_or_states, raw_path: str, body: str) -> tuple[int, bytes
     """Route a POST request and return (status, body, content_type, extra_headers)."""
     states, default_key = _normalize_states(state_or_states)
     parsed = urlsplit(raw_path)
-    if parsed.path != "/approve":
+    if parsed.path not in ("/approve", "/ask"):
         return 404, b"Not found", "text/plain; charset=utf-8", {}
     form = parse_qs(body, max_num_fields=10)
     active = _state_for_query(states, default_key, parsed.query)
-    active.approve(form)
-    location = "/#transfers" if active.scenario == DEFAULT_SCENARIO else f"/?scenario={active.scenario}#transfers"
+    if parsed.path == "/ask":
+        active.ask(form)
+        anchor = "assistant"
+    else:
+        active.approve(form)
+        anchor = "transfers"
+    location = f"/#{anchor}" if active.scenario == DEFAULT_SCENARIO else f"/?scenario={active.scenario}#{anchor}"
     return 303, b"", "text/plain; charset=utf-8", {"Location": location}
 
 
@@ -369,7 +435,7 @@ def make_handler(state_or_states):
 
         def do_POST(self) -> None:
             parsed = urlsplit(self.path)
-            if parsed.path != "/approve":
+            if parsed.path not in ("/approve", "/ask"):
                 self._send(404, b"Not found", "text/plain; charset=utf-8")
                 return
             try:
