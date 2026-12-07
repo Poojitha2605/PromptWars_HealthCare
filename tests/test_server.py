@@ -168,7 +168,7 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(f'<span class="qty">{5 + t.qty}</span> <span class="badge surplus">Surplus</span>', after)
         self.assertIn(f'<span class="qty">{100 - t.qty}</span>', after)
 
-    def test_healthz_and_cloud_run_env_defaults(self):
+    def test_healthz_and_host_port_env_defaults(self):
         status, body, _, _ = dispatch_get(self.state, "/healthz")
         self.assertEqual(status, 200)
         self.assertEqual(body, b"ok")

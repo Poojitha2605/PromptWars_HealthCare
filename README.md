@@ -75,22 +75,19 @@ This scenario is covered by `tests/test_core.py` (`test_challenge_example`).
 
 `python -m medsupply.server` serves a single-page dashboard with a whitelisted `?scenario=` switcher (`network` default or `challenge` A/B/C example with isolated per-scenario state), linked KPI summary cards and a Facility × Medicine stock matrix (showing quantities and Critical/Warning/Healthy/Surplus status words, both updating live as transfers are approved), predicted stockouts (with days-of-cover `<meter>` bars, `"Why?"` explanations, and `"Covered by approved transfer (+N units inbound)"` badges once approved), proposed transfers (with `"Why?"` explanations and an approval form), expiry risks, and the procurement plan. `/api/report` returns the same report as JSON and `/healthz` returns `200 ok`.
 
-## Deploy to Google Cloud Run
+## Deploy on Render
 
-The repository includes a `Dockerfile` and `.dockerignore`, and `medsupply/server.py` reads `HOST` and `PORT` from the environment (`0.0.0.0:8080` in the container, `127.0.0.1:8000` locally).
+`medsupply/server.py` uses only the Python standard library and reads `HOST` and `PORT` from the environment (`127.0.0.1:8000` locally, or `--host 0.0.0.0` with Render's injected `PORT`).
 
-```bash
-gcloud run deploy medsupply \
-  --source . \
-  --region us-central1 \
-  --allow-unauthenticated
-```
+- **Build command:** *(none required, or `python3 -m unittest discover -s tests`)*
+- **Start command:** `python3 -m medsupply.server --host 0.0.0.0`
+- **Health check path:** `/healthz`
 
-Or connect `Poojitha2605/PromptWars_HealthCare` directly in Google Cloud Console → **Cloud Run → Deploy container → Continuously deploy from a repository**. To enable optional Gemini rewriting on Cloud Run, pass `--set-env-vars GEMINI_API_KEY=your-key`.
+To enable optional Gemini rewriting on Render, set the `GEMINI_API_KEY` environment variable in your service settings.
 
 ## Security
 
-- Dashboard binds to `127.0.0.1` by default locally (configurable via `--host` / `HOST` for container hosts such as Cloud Run).
+- Dashboard binds to `127.0.0.1` by default locally (configurable via `--host` / `HOST` for hosted environments such as Render).
 - All dynamic values are HTML-escaped; a strict Content-Security-Policy (`default-src 'none'`), `nosniff`, `no-referrer` and `no-store` headers are sent.
 - The approval form uses a per-session CSRF token; request bodies are size-limited; inputs are length-limited and validated.
 - Input data is validated (unknown references, negative quantities, duplicates).
@@ -103,7 +100,7 @@ Semantic HTML (`lang`, landmarks, headings, skip link, table captions, `scope` h
 
 ## Testing
 
-42 unit tests covering seasonal forecasting and WMA fallback, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, mocked Gemini LLM rewriting with 10-second timeout and fallback guardrails, data validation, reproducibility, calmer default simulation, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow, live matrix/KPI updates, transfer explanations, scenario whitelisting/isolation, stock matrix, cover meter, approved coverage tags, `/healthz`, Cloud Run env config, and CSS/KPI checks).
+42 unit tests covering seasonal forecasting and WMA fallback, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, mocked Gemini LLM rewriting with 10-second timeout and fallback guardrails, data validation, reproducibility, calmer default simulation, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow, live matrix/KPI updates, transfer explanations, scenario whitelisting/isolation, stock matrix, cover meter, approved coverage tags, `/healthz`, `HOST`/`PORT` env config, and CSS/KPI checks).
 
 ```bash
 python -m unittest discover -s tests -v
@@ -141,8 +138,6 @@ tests/
   test_core.py     engine and forecaster tests
   test_llm.py      mocked LLM and fallback guardrail tests
   test_server.py   dashboard tests
-Dockerfile         Cloud Run container definition
-.dockerignore      excludes local/test files from container builds
 ```
 
 ## Limitations and future work
