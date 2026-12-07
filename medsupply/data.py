@@ -17,24 +17,19 @@ FACILITY_SPECS = [
 ]
 
 MEDICINE_SPECS = [
-    ("Paracetamol 500mg", 3, False),
-    ("Amoxicillin 500mg", 5, False),
-    ("Insulin Glargine", 7, True),
-    ("Metformin 500mg", 4, False),
-    ("Salbutamol Inhaler", 6, False),
-    ("ORS Sachets", 2, False),
-    ("Atorvastatin 20mg", 4, False),
-    ("Ceftriaxone 1g", 6, False),
-    ("Omeprazole 20mg", 3, False),
-    ("Amlodipine 5mg", 4, False),
-    ("Heparin 5000IU", 8, True),
-    ("Ondansetron 4mg", 5, False),
+    ("Paracetamol 500mg", 3),
+    ("Amoxicillin 500mg", 5),
+    ("Insulin Glargine", 7),
+    ("Metformin 500mg", 4),
+    ("Salbutamol Inhaler", 6),
+    ("ORS Sachets", 2),
+    ("Atorvastatin 20mg", 4),
+    ("Ceftriaxone 1g", 6),
+    ("Omeprazole 20mg", 3),
+    ("Amlodipine 5mg", 4),
+    ("Heparin 5000IU", 8),
+    ("Ondansetron 4mg", 5),
 ]
-
-
-def is_cold_chain_name(name: str) -> bool:
-    low = name.lower()
-    return "insulin" in low or "heparin" in low
 
 
 @dataclass(frozen=True)
@@ -49,7 +44,6 @@ class Facility:
 class Medicine:
     name: str
     lead_time_days: int
-    cold_chain: bool = False
 
 
 @dataclass
@@ -149,10 +143,7 @@ def simulate(seed: int = 42, days: int = 90, today: date = DEFAULT_TODAY) -> Dat
             history[(fac.id, med.name)] = series
 
             recent = mean(series[-14:])
-            cover_days = rng.choices(
-                [2, 4, 8, 18, 25, 35, 50, 75, 110],
-                weights=[2, 2, 3, 12, 12, 10, 8, 6, 5],
-            )[0]
+            cover_days = rng.choice([2, 3, 4, 6, 10, 20, 40, 60, 90])
             total = max(1, int(recent * cover_days) + rng.randint(0, 5))
             parts = rng.randint(1, 3)
             weights = [rng.uniform(0.2, 1.0) for _ in range(parts)]

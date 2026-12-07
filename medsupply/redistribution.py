@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 
-from .data import Dataset, is_cold_chain_name
+from .data import Dataset
 from .forecast import days_of_cover
 
 MIN_SHELF_LIFE_DAYS = 30  # remaining shelf life required on arrival
@@ -27,33 +27,22 @@ class Transfer:
     transit_days: int
     arrives_before_stockout: bool
     reason: str
-    cold_chain: bool = False
     status: str = "PENDING_APPROVAL"
     approved_by: Optional[str] = None
 
 
-def _decide_transfer(transfer: Transfer, actor: str, new_status: str) -> Transfer:
-    """Human-in-the-loop: transition a pending transfer with a named reviewer."""
-    name = (actor or "").strip()
+def approve_transfer(transfer: Transfer, approver: str) -> Transfer:
+    """Human-in-the-loop: a transfer only becomes APPROVED with a named approver."""
+    name = (approver or "").strip()
     if not name:
         raise ValueError("An authorised approver name is required")
     if len(name) > 80:
         raise ValueError("Approver name too long")
     if transfer.status != "PENDING_APPROVAL":
         raise ValueError(f"Transfer is already {transfer.status}")
-    transfer.status = new_status
+    transfer.status = "APPROVED"
     transfer.approved_by = name
     return transfer
-
-
-def approve_transfer(transfer: Transfer, approver: str) -> Transfer:
-    """Human-in-the-loop: a transfer only becomes APPROVED with a named approver."""
-    return _decide_transfer(transfer, approver, "APPROVED")
-
-
-def reject_transfer(transfer: Transfer, reviewer: str) -> Transfer:
-    """Human-in-the-loop: reject a pending transfer with a named reviewer."""
-    return _decide_transfer(transfer, reviewer, "REJECTED")
 
 
 def propose_transfers(dataset: Dataset, demand: dict, waste_by_key: dict = None) -> list:
@@ -118,12 +107,9 @@ def propose_transfers(dataset: Dataset, demand: dict, waste_by_key: dict = None)
                     need -= qty
                     counter += 1
                     wasted = waste_by_key.get((did, med.name), 0)
-                    cold_chain = med.cold_chain or is_cold_chain_name(med.name)
                     reason = f"{rid} projected to run short of {med.name}; {did} holds surplus"
                     if wasted > 0:
                         reason += f" that would otherwise expire (about {wasted} units at risk)"
-                    if cold_chain:
-                        reason += "; requires cold-chain transport (2-8 C)"
                     proposals.append(
                         Transfer(
                             id=f"T{counter:03d}",
@@ -136,7 +122,6 @@ def propose_transfers(dataset: Dataset, demand: dict, waste_by_key: dict = None)
                             transit_days=transit,
                             arrives_before_stockout=transit <= cover,
                             reason=reason,
-                            cold_chain=cold_chain,
                         )
                     )
     return proposals

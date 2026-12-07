@@ -1,6 +1,4 @@
-import os
 import unittest
-from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode
 
 from medsupply.server import AppState, dispatch_get, dispatch_post, render_page, resolve_scenario
@@ -150,92 +148,6 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("prefers-color-scheme: dark", css)
         self.assertIn("font-variant-numeric: tabular-nums", css)
         self.assertIn("tbody tr:hover", css)
-
-    def test_assistant_form_csrf_limits_and_escaping(self):
-        chal = AppState(seed=42, scenario="challenge")
-        # Bad CSRF rejected
-        bad = urlencode({"token": "wrong", "question": "What runs out first?"})
-        status, _, _, headers = dispatch_post(chal, "/ask", bad)
-        self.assertEqual(status, 303)
-        self.assertIn("#assistant", headers["Location"])
-        self.assertEqual(chal.assistant_answer, "")
-        self.assertIn('role="alert"', render_page(chal))
-
-        # >300 chars rejected
-        too_long = urlencode({"token": chal.token, "question": "x" * 301})
-        dispatch_post(chal, "/ask", too_long)
-        self.assertEqual(chal.assistant_answer, "")
-        self.assertIn("300 characters or fewer", render_page(chal))
-
-        # Valid question + XSS escaping in both question and LLM reply
-        xss_q = '<script>alert(1)</script> What runs out first?'
-        with patch.dict(os.environ, {}, clear=True):
-            with patch("medsupply.server.answer_report_question", return_value='<img src=x onerror=alert(1)> Facility A'):
-                dispatch_post(chal, "/ask", urlencode({"token": chal.token, "question": xss_q}))
-        page = render_page(chal)
-        self.assertNotIn("<script>alert(1)</script>", page)
-        self.assertNotIn("<img src=x", page)
-        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
-        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", page)
-        self.assertIn('maxlength="300"', page)
-        self.assertIn("What runs out first?", page)
-
-    def test_phase3_map_status_chip_open_critical_and_empty_states(self):
-        chal = AppState(seed=42, scenario="challenge")
-        page = render_page(chal)
-        self.assertIn("Challenge Example (A / B / C) - 3 facilities - 3 medicines - data as of", page)
-        self.assertIn('<svg role="img"', page)
-        self.assertIn("<title id=\"map-title\">", page)
-        self.assertIn("<desc id=\"map-desc\">", page)
-        self.assertIn('class="map-list"', page)
-        self.assertIn('class="open-explanation"', page)
-        self.assertIn("All clear &mdash; no new supplier orders needed.", page)
-        _, css_bytes, _, _ = dispatch_get(chal, "/style.css")
-        css = css_bytes.decode("utf-8")
-        self.assertIn(".kpi-expiry { border-top-color: var(--orange-text); }", css)
-        self.assertIn("@media (max-width: 40rem)", css)
-
-    def test_approval_updates_matrix_kpi_counts_and_activity_log(self):
-        chal = AppState(seed=42, scenario="challenge")
-        before = render_page(chal)
-        self.assertIn('<li class="kpi-critical"><a href="#alerts"><strong>3</strong>', before)
-        self.assertIn('<span class="qty">5</span> <span class="badge critical">Critical</span>', before)
-
-        t = next(x for x in chal.report.transfers if x.to_facility == "A" and x.medicine == "Medicine X")
-        dispatch_post(chal, "/approve?scenario=challenge", urlencode({"token": chal.token, "transfer_id": t.id, "approver": "Dr Rao"}))
-        after = render_page(chal)
-        self.assertIn('<li class="kpi-critical"><a href="#alerts"><strong>2</strong>', after)
-        self.assertIn(f'<span class="qty">{5 + t.qty}</span> <span class="badge surplus">Surplus</span>', after)
-        self.assertIn(f'<span class="qty">{100 - t.qty}</span>', after)
-        self.assertIn(f"{t.id} approved by Dr Rao at ", after)
-
-    def test_reject_flow_csrf_and_activity_log(self):
-        chal = AppState(seed=42, scenario="challenge")
-        t = chal.report.transfers[0]
-        # Bad CSRF rejected
-        dispatch_post(chal, "/reject?scenario=challenge", urlencode({"token": "bad", "transfer_id": t.id, "approver": "Dr Rao"}))
-        self.assertEqual(t.status, "PENDING_APPROVAL")
-        # Blank reviewer rejected
-        dispatch_post(chal, "/reject?scenario=challenge", urlencode({"token": chal.token, "transfer_id": t.id, "approver": "   "}))
-        self.assertEqual(t.status, "PENDING_APPROVAL")
-        # Valid rejection
-        status, _, _, headers = dispatch_post(
-            chal,
-            "/reject?scenario=challenge",
-            urlencode({"token": chal.token, "transfer_id": t.id, "approver": "Nurse Patel"}),
-        )
-        self.assertEqual(status, 303)
-        self.assertEqual(headers["Location"], "/?scenario=challenge#transfers")
-        self.assertEqual(t.status, "REJECTED")
-        page = render_page(chal)
-        self.assertIn("Rejected by Nurse Patel", page)
-        self.assertIn(f"{t.id} rejected by Nurse Patel at ", page)
-
-    def test_cold_chain_transfer_shows_badge_in_dashboard(self):
-        state = AppState(seed=42, scenario="network")
-        state.report.transfers[0].cold_chain = True
-        page = render_page(state)
-        self.assertIn("Needs cold-chain transport", page)
 
 
 if __name__ == "__main__":

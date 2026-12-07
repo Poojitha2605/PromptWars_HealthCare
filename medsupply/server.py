@@ -12,24 +12,14 @@ import argparse
 import hmac
 import html
 import secrets
-from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .data import simulate, simulate_challenge
 from .engine import Report, analyze
-from .explain import answer_report_question
 from .forecast import days_of_cover, forecast_demand
-from .redistribution import DONOR_BUFFER_DAYS, RECEIVER_TRIGGER_DAYS, approve_transfer, reject_transfer
-
-MAX_QUESTION_CHARS = 300
-SUGGESTED_QUESTIONS = (
-    "What runs out first?",
-    "Why was this transfer proposed?",
-    "Which stock is expiring soon?",
-    "What should we order?",
-)
+from .redistribution import DONOR_BUFFER_DAYS, RECEIVER_TRIGGER_DAYS, approve_transfer
 
 SCENARIOS = {
     "network": "Simulated Network (5 facilities)",
@@ -89,9 +79,6 @@ class AppState:
         self.token = secrets.token_urlsafe(16)
         self.flash = ""
         self.flash_is_error = False
-        self.assistant_question = ""
-        self.assistant_answer = ""
-        self.activity_log: list[str] = []
 
     def facility_name(self, facility_id: str) -> str:
         return self.dataset.facility(facility_id).name
@@ -100,61 +87,28 @@ class AppState:
         self.flash = message
         self.flash_is_error = is_error
 
-    def _valid_token(self, form: dict) -> bool:
+    def approve(self, form: dict) -> bool:
+        """Approve a transfer from parsed form data. Returns True on success."""
         token = form.get("token", [""])[0]
-        return hmac.compare_digest(token.encode(), self.token.encode())
-
-    def ask(self, form: dict) -> bool:
-        """Answer a coordinator question from parsed POST form data."""
-        if not self._valid_token(form):
-            self._set_flash("The form expired or was invalid. Reload the page and try again.", True)
-            return False
-        question = form.get("question", [""])[0].strip()
-        if not question:
-            self._set_flash("Please enter a question for the assistant.", True)
-            return False
-        if len(question) > MAX_QUESTION_CHARS:
-            self._set_flash(f"Question must be {MAX_QUESTION_CHARS} characters or fewer.", True)
-            return False
-        self.assistant_question = question
-        self.assistant_answer = answer_report_question(question, self.report)
-        self._set_flash("Assistant response ready.", False)
-        return True
-
-    def _decide(self, form: dict, decision: str) -> bool:
-        if not self._valid_token(form):
+        if not hmac.compare_digest(token.encode(), self.token.encode()):
             self._set_flash("The form expired or was invalid. Reload the page and try again.", True)
             return False
         transfer_id = form.get("transfer_id", [""])[0]
-        actor = form.get("approver", [""])[0]
+        approver = form.get("approver", [""])[0]
         transfer = next((t for t in self.report.transfers if t.id == transfer_id), None)
         if transfer is None:
             self._set_flash("That transfer does not exist.", True)
             return False
-        action = approve_transfer if decision == "approve" else reject_transfer
-        verb = "approved" if decision == "approve" else "rejected"
         try:
-            action(transfer, actor)
+            approve_transfer(transfer, approver)
         except ValueError as exc:
-            self._set_flash(f"Could not {decision} {transfer_id}: {exc}.", True)
+            self._set_flash(f"Could not approve {transfer_id}: {exc}.", True)
             return False
-        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.activity_log.insert(0, f"{transfer.id} {verb} by {transfer.approved_by} at {stamp}")
-        self._set_flash(f"Transfer {transfer_id} {verb} by {transfer.approved_by}.", False)
+        self._set_flash(f"Transfer {transfer_id} approved by {transfer.approved_by}.", False)
         return True
 
-    def approve(self, form: dict) -> bool:
-        """Approve a transfer from parsed form data. Returns True on success."""
-        return self._decide(form, "approve")
 
-    def reject(self, form: dict) -> bool:
-        """Reject a transfer from parsed form data. Returns True on success."""
-        return self._decide(form, "reject")
-
-
-def _table(caption: str, headers: list, rows: list, empty_message: str = "") -> str:
-    if not rows and empty_message:
-        return f'<p class="empty-state">All clear &mdash; {e(empty_message)}</p>'
+def _table(caption: str, headers: list, rows: list) -> str:
     head = "".join(f'<th scope="col">{e(h)}</th>' for h in headers)
     body = "".join(f"<tr>{row}</tr>" for row in rows)
     return (
@@ -162,107 +116,6 @@ def _table(caption: str, headers: list, rows: list, empty_message: str = "") -> 
         f"<table><caption>{e(caption)}</caption><thead><tr>{head}</tr></thead>"
         f"<tbody>{body}</tbody></table></div>"
     )
-
-
-def _render_network_map(state: AppState) -> str:
-    """Render an inline SVG map of facilities and proposed transfers plus text list."""
-    facilities = state.dataset.facilities
-    transfers = [t for t in state.report.transfers if t.status != "REJECTED"]
-    critical_pairs = {(a.facility, a.medicine) for a in state.report.alerts if a.severity == "CRITICAL"}
-
-    width, height = 680.0, 300.0
-    pad_x, pad_y = 95.0, 55.0
-    xs = [f.x_km for f in facilities] or [0.0]
-    ys = [f.y_km for f in facilities] or [0.0]
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
-    span_x = max_x - min_x
-    span_y = max_y - min_y
-
-    coords: dict[str, tuple[float, float]] = {}
-    for f in facilities:
-        nx = width / 2.0 if span_x == 0 else pad_x + ((f.x_km - min_x) / span_x) * (width - 2 * pad_x)
-        ny = height / 2.0 if span_y == 0 else pad_y + ((max_y - f.y_km) / span_y) * (height - 2 * pad_y)
-        coords[f.id] = (round(nx, 1), round(ny, 1))
-
-    pair_counts: dict[tuple[str, str], int] = {}
-    edges_svg = []
-    list_items = []
-    for t in transfers:
-        x1, y1 = coords[t.from_facility]
-        x2, y2 = coords[t.to_facility]
-        dx, dy = x2 - x1, y2 - y1
-        length = (dx * dx + dy * dy) ** 0.5 or 1.0
-        ux, uy = dx / length, dy / length
-        # Offset start/end by node radius and curve multiple edges between the same pair.
-        sx, sy = x1 + ux * 16, y1 + uy * 16
-        ex, ey = x2 - ux * 18, y2 - uy * 18
-        pair = tuple(sorted((t.from_facility, t.to_facility)))
-        idx = pair_counts.get(pair, 0)
-        pair_counts[pair] = idx + 1
-        sign = 1 if t.from_facility < t.to_facility else -1
-        curve_offset = sign * (22 + idx * 18)
-        mx = (sx + ex) / 2.0 - uy * curve_offset
-        my = (sy + ey) / 2.0 + ux * curve_offset
-        lx = (sx + 2 * mx + ex) / 4.0
-        ly = (sy + 2 * my + ey) / 4.0
-
-        urgent = (not t.arrives_before_stockout) or ((t.to_facility, t.medicine) in critical_pairs)
-        cls = "transfer-line urgent" if urgent else "transfer-line normal"
-        marker = "url(#arrow-urgent)" if urgent else "url(#arrow-normal)"
-        edges_svg.append(
-            f'<path d="M {sx:.1f} {sy:.1f} Q {mx:.1f} {my:.1f} {ex:.1f} {ey:.1f}" '
-            f'class="{cls}" marker-end="{marker}" />'
-            f'<text x="{lx:.1f}" y="{ly - 4:.1f}" class="edge-label">'
-            f"{e(t.id)}: {t.qty}u</text>"
-        )
-        urgency_note = "Urgent" if urgent else "Standard"
-        list_items.append(
-            f'<li><span class="badge {"critical" if urgent else "surplus"}">{urgency_note}</span> '
-            f"<strong>{e(t.id)}</strong>: {t.qty} units of {e(t.medicine)} from "
-            f"{e(state.facility_name(t.from_facility))} to {e(state.facility_name(t.to_facility))} "
-            f"({t.distance_km:g} km, {t.transit_days} day(s))</li>"
-        )
-
-    nodes_svg = []
-    for f in facilities:
-        cx, cy = coords[f.id]
-        nodes_svg.append(
-            f'<g class="map-node"><circle cx="{cx}" cy="{cy}" r="12" class="node-circle" />'
-            f'<text x="{cx}" y="{cy + 4}" class="node-id">{e(f.id)}</text>'
-            f'<text x="{cx}" y="{cy + 27}" class="node-label">{e(f.name)}</text></g>'
-        )
-
-    desc = (
-        f"Map of {len(facilities)} healthcare facilities and {len(transfers)} proposed transfer arrows. "
-        "See the accessible list beside the map for full transfer details."
-    )
-    svg = (
-        '<svg role="img" aria-labelledby="map-title map-desc" viewBox="0 0 680 300" class="network-map">'
-        '<title id="map-title">Facility supply network map</title>'
-        f'<desc id="map-desc">{e(desc)}</desc>'
-        '<defs>'
-        '<marker id="arrow-normal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
-        '<path d="M 0 1 L 10 5 L 0 9 z" class="arrow-head normal" /></marker>'
-        '<marker id="arrow-urgent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
-        '<path d="M 0 1 L 10 5 L 0 9 z" class="arrow-head urgent" /></marker>'
-        "</defs>"
-        + "".join(edges_svg)
-        + "".join(nodes_svg)
-        + "</svg>"
-    )
-    alt_list = (
-        '<ul class="map-list">' + "".join(list_items) + "</ul>"
-        if list_items
-        else '<p class="empty-state">All clear &mdash; no transfers proposed on the network map.</p>'
-    )
-    legend = (
-        '<p class="map-legend">'
-        '<span class="badge surplus">Standard transfer</span> '
-        '<span class="badge critical">Urgent / critical transfer</span>'
-        "</p>"
-    )
-    return f'<div class="map-grid"><div class="map-canvas">{svg}{legend}</div><div class="map-alt">{alt_list}</div></div>'
 
 
 def _td(value) -> str:
@@ -285,31 +138,8 @@ def _matrix_status(stock: int, demand: float, lead_time_days: int) -> tuple[str,
 
 def render_page(state: AppState) -> str:
     report = state.report
-    approved_inbound: dict[tuple[str, str], int] = {}
-    approved_outbound: dict[tuple[str, str], int] = {}
-    for t in report.transfers:
-        if t.status == "APPROVED":
-            in_key = (t.to_facility, t.medicine)
-            out_key = (t.from_facility, t.medicine)
-            approved_inbound[in_key] = approved_inbound.get(in_key, 0) + t.qty
-            approved_outbound[out_key] = approved_outbound.get(out_key, 0) + t.qty
-
-    critical = 0
-    warning = 0
-    for a in report.alerts:
-        eff_stock = a.stock + approved_inbound.get((a.facility, a.medicine), 0)
-        if a.daily_demand > 0:
-            lead = state.dataset.medicine(a.medicine).lead_time_days
-            eff_cover = days_of_cover(eff_stock, a.daily_demand)
-            if eff_cover < lead:
-                critical += 1
-            elif eff_cover < lead + RECEIVER_TRIGGER_DAYS:
-                warning += 1
-        elif a.severity == "CRITICAL":
-            critical += 1
-        else:
-            warning += 1
-
+    critical = sum(1 for a in report.alerts if a.severity == "CRITICAL")
+    warning = len(report.alerts) - critical
     pending = sum(1 for t in report.transfers if t.status == "PENDING_APPROVAL")
     waste = sum(x["projected_waste"] for x in report.expiry)
 
@@ -326,23 +156,22 @@ def render_page(state: AppState) -> str:
     for med in state.dataset.medicines:
         cells = [f'<th scope="row">{e(med.name)}</th>']
         for fac in state.dataset.facilities:
-            base_stock = state.dataset.stock(fac.id, med.name)
-            eff_stock = max(
-                0,
-                base_stock
-                + approved_inbound.get((fac.id, med.name), 0)
-                - approved_outbound.get((fac.id, med.name), 0),
-            )
+            stock = state.dataset.stock(fac.id, med.name)
             d = state.demand.get((fac.id, med.name), 0.0)
-            label, cls = _matrix_status(eff_stock, d, med.lead_time_days)
+            label, cls = _matrix_status(stock, d, med.lead_time_days)
             cells.append(
-                f'<td class="matrix-cell {cls}"><span class="qty">{eff_stock}</span> '
+                f'<td class="matrix-cell {cls}"><span class="qty">{stock}</span> '
                 f'<span class="badge {cls}">{label}</span></td>'
             )
         matrix_rows.append("".join(cells))
 
+    approved_inbound: dict[tuple[str, str], int] = {}
+    for t in report.transfers:
+        if t.status == "APPROVED":
+            key = (t.to_facility, t.medicine)
+            approved_inbound[key] = approved_inbound.get(key, 0) + t.qty
+
     alert_rows = []
-    open_critical = 0
     for a in report.alerts:
         badge = "Critical" if a.severity == "CRITICAL" else "Warning"
         inbound = approved_inbound.get((a.facility, a.medicine), 0)
@@ -362,16 +191,11 @@ def render_page(state: AppState) -> str:
             f'optimum="{max_cover}" value="{val:g}" aria-label="{e(cover_label)}">'
             f"{e(cover_label)}</meter></td>"
         )
-        if a.severity == "CRITICAL" and open_critical < 3:
-            open_critical += 1
-            expl_cell = f'<td><p class="open-explanation">{e(a.explanation)}</p></td>'
-        else:
-            expl_cell = f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
         alert_rows.append(
             f'<td><span class="badge {a.severity.lower()}">{badge}</span>{coverage_tag}</td>'
             + _td(a.facility_name) + _td(a.medicine) + _td(a.stock)
             + cover_cell + _td(a.stockout_date)
-            + expl_cell
+            + f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
         )
 
     transfer_rows = []
@@ -384,24 +208,15 @@ def render_page(state: AppState) -> str:
                 f'<label for="approver-{e(t.id)}" class="visually-hidden">Approver name for transfer {e(t.id)}</label>'
                 f'<input id="approver-{e(t.id)}" name="approver" type="text" maxlength="80" '
                 f'required autocomplete="name" placeholder="Your name">'
-                f'<button type="submit">Approve {e(t.id)}</button>'
-                f'<button type="submit" formaction="/reject?scenario={state.scenario}" class="btn-danger">Reject {e(t.id)}</button></form>'
+                f'<button type="submit">Approve {e(t.id)}</button></form>'
                 f'<span class="muted">Pending approval</span></td>'
             )
-        elif t.status == "REJECTED":
-            status_cell = f'<td><span class="badge critical">Rejected by {e(t.approved_by)}</span></td>'
         else:
             status_cell = f'<td><span class="badge ok">Approved by {e(t.approved_by)}</span></td>'
-        cold_badge = (
-            ' <span class="badge orange">Needs cold-chain transport</span>'
-            if getattr(t, "cold_chain", False)
-            else ""
-        )
-        med_cell = f"<td>{e(t.medicine)}{cold_badge}</td>"
         timing = "Yes" if t.arrives_before_stockout else "No, order urgently as well"
         timing_cls = "ok" if t.arrives_before_stockout else "critical"
         transfer_rows.append(
-            _td(t.id) + med_cell + _td(state.facility_name(t.from_facility))
+            _td(t.id) + _td(t.medicine) + _td(state.facility_name(t.from_facility))
             + _td(state.facility_name(t.to_facility)) + _td(t.qty)
             + _td(f"{t.distance_km:g} km, {t.transit_days} day(s)")
             + _td(t.batch_expiry) + f'<td><span class="badge {timing_cls}">{e(timing)}</span></td>'
@@ -437,28 +252,6 @@ def render_page(state: AppState) -> str:
         for key, label in SCENARIOS.items()
     )
 
-    suggested_forms = "".join(
-        f'<form method="post" action="/ask?scenario={state.scenario}" class="chip-form">'
-        f'<input type="hidden" name="token" value="{e(state.token)}">'
-        f'<input type="hidden" name="question" value="{e(q)}">'
-        f'<button type="submit" class="chip-btn">{e(q)}</button></form>'
-        for q in SUGGESTED_QUESTIONS
-    )
-    assistant_reply_html = ""
-    if state.assistant_answer:
-        assistant_reply_html = (
-            '<div class="assistant-reply" role="region" aria-label="Assistant answer">'
-            f'<p class="muted"><strong>Question:</strong> {e(state.assistant_question)}</p>'
-            f'<p>{e(state.assistant_answer)}</p></div>'
-        )
-    activity_html = (
-        '<ul class="activity-log">'
-        + "".join(f"<li>{e(item)}</li>" for item in state.activity_log)
-        + "</ul>"
-        if state.activity_log
-        else '<p class="muted">No approval or rejection activity yet.</p>'
-    )
-
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -471,18 +264,13 @@ def render_page(state: AppState) -> str:
 <a class="skip-link" href="#main">Skip to main content</a>
 <header class="site-header">
 <div class="header-inner">
-<div class="header-top">
 <h1>Medicine Supply Intelligence</h1>
-<p class="status-chip">{e(SCENARIOS[state.scenario])} - {len(state.dataset.facilities)} facilities - {len(state.dataset.medicines)} medicines - data as of {e(report.today)}</p>
-</div>
-<p class="subtitle">Transfers are proposals only and need approval by authorised personnel.</p>
+<p class="subtitle">Simulated data as of {e(report.today)} ({e(SCENARIOS[state.scenario])}). Transfers are proposals only and need approval by authorised personnel.</p>
 <nav aria-label="Scenario switcher"><ul class="scenario-tabs">{scenario_links}</ul></nav>
 <nav aria-label="Page sections" class="section-nav"><ul>
 <li><a href="#summary">Summary</a></li><li><a href="#matrix">Stock matrix</a></li>
-<li><a href="#map">Network map</a></li><li><a href="#alerts">Stock alerts</a></li>
-<li><a href="#transfers">Transfers</a></li><li><a href="#expiry">Expiry</a></li>
-<li><a href="#orders">Procurement</a></li><li><a href="#activity">Activity</a></li>
-<li><a href="#assistant">Assistant</a></li></ul></nav>
+<li><a href="#alerts">Stock alerts</a></li><li><a href="#transfers">Transfers</a></li>
+<li><a href="#expiry">Expiry</a></li><li><a href="#orders">Procurement</a></li></ul></nav>
 </div>
 </header>
 <main id="main">
@@ -497,45 +285,23 @@ def render_page(state: AppState) -> str:
 </ul></section>
 <section id="matrix" aria-labelledby="matrix-h"><h2 id="matrix-h">Facility &times; Medicine stock matrix</h2>
 <p>Usable stock across every facility with status labels (Critical, Warning, Healthy, Surplus).</p>
-{_table("Facility stock matrix", matrix_headers, matrix_rows, "no stock records to display.")}
-</section>
-<section id="map" aria-labelledby="map-h"><h2 id="map-h">Supply network map</h2>
-<p>Facility locations and proposed redistribution routes across the region.</p>
-{_render_network_map(state)}
+{_table("Facility stock matrix", matrix_headers, matrix_rows)}
 </section>
 <section id="alerts" aria-labelledby="alerts-h"><h2 id="alerts-h">Predicted stockouts</h2>
 <p>Medicines expected to run out before a new order could arrive, soonest first.</p>
-{_table("Predicted stockouts", ["Severity", "Facility", "Medicine", "Stock", "Days of cover", "Stockout date", "Explanation"], alert_rows, "no predicted stockouts.")}
+{_table("Predicted stockouts", ["Severity", "Facility", "Medicine", "Stock", "Days of cover", "Stockout date", "Explanation"], alert_rows)}
 </section>
 <section id="transfers" aria-labelledby="transfers-h"><h2 id="transfers-h">Proposed redistribution</h2>
 <p>Surplus stock matched to facilities facing shortages. Enter your name and approve to authorise a transfer.</p>
-{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status", "Explanation"], transfer_rows, "no redistribution transfers needed.")}
+{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status", "Explanation"], transfer_rows)}
 </section>
 <section id="expiry" aria-labelledby="expiry-h"><h2 id="expiry-h">Expiry risks</h2>
 <p>Batches projected not to be fully used before they expire.</p>
-{_table("Expiry risks", ["Facility", "Medicine", "Units in batch", "Expiry date", "Days left", "Units at risk", "Recommended action", "Details"], expiry_rows, "no batches at risk of expiry waste.")}
+{_table("Expiry risks", ["Facility", "Medicine", "Units in batch", "Expiry date", "Days left", "Units at risk", "Recommended action", "Details"], expiry_rows)}
 </section>
 <section id="orders" aria-labelledby="orders-h"><h2 id="orders-h">Procurement plan</h2>
 <p>Recommended purchases after counting stock and proposed incoming transfers.</p>
-{_table("Purchase recommendations", ["Urgency", "Facility", "Medicine", "Order units", "Reorder point", "Stock position", "Lead time"], order_rows, "no new supplier orders needed.")}
-</section>
-<section id="activity" aria-labelledby="activity-h"><h2 id="activity-h">Activity log</h2>
-<p>Timestamped audit trail of transfer approvals and rejections.</p>
-{activity_html}
-</section>
-<section id="assistant" aria-labelledby="assistant-h"><h2 id="assistant-h">Ask the assistant</h2>
-<div class="assistant-card">
-<form method="post" action="/ask?scenario={state.scenario}" class="assistant-form">
-<input type="hidden" name="token" value="{e(state.token)}">
-<label for="assistant-q">Ask about stockouts, transfers, expiry, or orders (max {MAX_QUESTION_CHARS} characters)</label>
-<div class="assistant-input-row">
-<input id="assistant-q" name="question" type="text" maxlength="{MAX_QUESTION_CHARS}" required placeholder="e.g. What runs out first?">
-<button type="submit">Ask assistant</button>
-</div>
-</form>
-<div class="suggested-questions" aria-label="Suggested questions">{suggested_forms}</div>
-{assistant_reply_html}
-</div>
+{_table("Purchase recommendations", ["Urgency", "Facility", "Medicine", "Order units", "Reorder point", "Stock position", "Lead time"], order_rows)}
 </section>
 </main>
 <footer><p>Simulated data for demonstration. Not for clinical use.</p></footer>
@@ -576,20 +342,12 @@ def dispatch_post(state_or_states, raw_path: str, body: str) -> tuple[int, bytes
     """Route a POST request and return (status, body, content_type, extra_headers)."""
     states, default_key = _normalize_states(state_or_states)
     parsed = urlsplit(raw_path)
-    if parsed.path not in ("/approve", "/reject", "/ask"):
+    if parsed.path != "/approve":
         return 404, b"Not found", "text/plain; charset=utf-8", {}
     form = parse_qs(body, max_num_fields=10)
     active = _state_for_query(states, default_key, parsed.query)
-    if parsed.path == "/ask":
-        active.ask(form)
-        anchor = "assistant"
-    elif parsed.path == "/reject":
-        active.reject(form)
-        anchor = "transfers"
-    else:
-        active.approve(form)
-        anchor = "transfers"
-    location = f"/#{anchor}" if active.scenario == DEFAULT_SCENARIO else f"/?scenario={active.scenario}#{anchor}"
+    active.approve(form)
+    location = "/#transfers" if active.scenario == DEFAULT_SCENARIO else f"/?scenario={active.scenario}#transfers"
     return 303, b"", "text/plain; charset=utf-8", {"Location": location}
 
 
@@ -611,7 +369,7 @@ def make_handler(state_or_states):
 
         def do_POST(self) -> None:
             parsed = urlsplit(self.path)
-            if parsed.path not in ("/approve", "/reject", "/ask"):
+            if parsed.path != "/approve":
                 self._send(404, b"Not found", "text/plain; charset=utf-8")
                 return
             try:
