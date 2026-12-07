@@ -149,6 +149,23 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("font-variant-numeric: tabular-nums", css)
         self.assertIn("tbody tr:hover", css)
 
+    def test_approval_updates_matrix_and_kpi_counts(self):
+        chal = AppState(seed=42, scenario="challenge")
+        before = render_page(chal)
+        self.assertIn('<li class="kpi-critical"><a href="#alerts"><strong>3</strong>', before)
+        self.assertIn('<span class="qty">5</span> <span class="badge critical">Critical</span>', before)
+
+        t = next(x for x in chal.report.transfers if x.to_facility == "A" and x.medicine == "Medicine X")
+        dispatch_post(
+            chal,
+            "/approve?scenario=challenge",
+            urlencode({"token": chal.token, "transfer_id": t.id, "approver": "Dr Rao"}),
+        )
+        after = render_page(chal)
+        self.assertIn('<li class="kpi-critical"><a href="#alerts"><strong>2</strong>', after)
+        self.assertIn(f'<span class="qty">{5 + t.qty}</span> <span class="badge surplus">Surplus</span>', after)
+        self.assertIn(f'<span class="qty">{100 - t.qty}</span>', after)
+
 
 if __name__ == "__main__":
     unittest.main()

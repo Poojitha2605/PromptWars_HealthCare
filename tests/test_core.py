@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from medsupply.data import Batch, Dataset, Facility, Medicine, simulate, simulate_challenge
 from medsupply.engine import analyze
 from medsupply.expiry import expiry_risks
-from medsupply.forecast import days_of_cover, forecast_demand
+from medsupply.forecast import days_of_cover, forecast_demand, forecast_wma
 from medsupply.procurement import plan_procurement
 from medsupply.redistribution import approve_transfer, propose_transfers
 
@@ -45,6 +45,22 @@ class ForecastTests(unittest.TestCase):
 
     def test_days_of_cover(self):
         self.assertEqual(days_of_cover(5, 1.25), 4.0)
+
+    def test_seasonal_captures_weekday_pattern(self):
+        pattern = [10.0, 10.0, 10.0, 10.0, 10.0, 2.0, 2.0] * 6
+        weekday_forecast = forecast_demand(pattern).daily_demand
+        weekend_forecast = forecast_demand(pattern + [10.0] * 5).daily_demand
+        self.assertAlmostEqual(weekday_forecast, 10.0, places=1)
+        self.assertAlmostEqual(weekend_forecast, 2.0, places=1)
+
+    def test_short_or_zero_history_falls_back_to_wma(self):
+        short = [3.0, 4.0, 5.0, 6.0, 7.0]
+        self.assertEqual(forecast_demand(short), forecast_wma(short))
+        zero_start = [0.0] * 7 + [5.0] * 14
+        self.assertEqual(forecast_demand(zero_start), forecast_wma(zero_start))
+        self.assertGreater(forecast_demand(zero_start).daily_demand, 0.0)
+        long_series = [4.0] * 30
+        self.assertEqual(forecast_demand(long_series, use_seasonal=False), forecast_wma(long_series))
 
 
 class ExpiryTests(unittest.TestCase):
@@ -155,6 +171,11 @@ class EngineTests(unittest.TestCase):
         bx = next(e for e in report.expiry if e["facility"] == "B" and e["medicine"] == "Medicine X")
         self.assertGreater(bx["projected_waste"], 0)
         self.assertTrue(any(t.from_facility == "B" and t.to_facility == "A" and t.medicine == "Medicine X" for t in report.transfers))
+
+    def test_default_network_simulation_has_calmer_alert_count(self):
+        report = analyze(simulate(seed=42))
+        self.assertGreaterEqual(len(report.alerts), 5)
+        self.assertLessEqual(len(report.alerts), 8)
 
 
 if __name__ == "__main__":
