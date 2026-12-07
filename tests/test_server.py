@@ -1,7 +1,9 @@
+import os
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode
 
-from medsupply.server import AppState, dispatch_get, dispatch_post, render_page, resolve_scenario
+from medsupply.server import AppState, dispatch_get, dispatch_post, parse_server_args, render_page, resolve_scenario
 
 
 class DashboardTests(unittest.TestCase):
@@ -165,6 +167,15 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('<li class="kpi-critical"><a href="#alerts"><strong>2</strong>', after)
         self.assertIn(f'<span class="qty">{5 + t.qty}</span> <span class="badge surplus">Surplus</span>', after)
         self.assertIn(f'<span class="qty">{100 - t.qty}</span>', after)
+
+    def test_healthz_and_cloud_run_env_defaults(self):
+        status, body, _, _ = dispatch_get(self.state, "/healthz")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        with patch.dict(os.environ, {"HOST": "0.0.0.0", "PORT": "8080"}, clear=False):
+            args = parse_server_args([])
+        self.assertEqual(args.host, "0.0.0.0")
+        self.assertEqual(args.port, 8080)
 
 
 if __name__ == "__main__":

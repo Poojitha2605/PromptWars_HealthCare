@@ -11,8 +11,9 @@ from __future__ import annotations
 import argparse
 import hmac
 import html
+import os
 import secrets
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -358,6 +359,8 @@ def dispatch_get(state_or_states, raw_path: str) -> tuple[int, bytes, str, dict]
     if parsed.path == "/api/report":
         active = _state_for_query(states, default_key, parsed.query)
         return 200, active.report.to_json().encode("utf-8"), "application/json", {}
+    if parsed.path == "/healthz":
+        return 200, b"ok", "text/plain; charset=utf-8", {}
     return 404, b"Not found", "text/plain; charset=utf-8", {}
 
 
@@ -408,17 +411,22 @@ def make_handler(state_or_states):
     return Handler
 
 
-def main(argv=None) -> int:
+def parse_server_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Medicine supply dashboard")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
     parser.add_argument("--seed", type=int, default=42)
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_server_args(argv)
     states = {
         key: AppState(seed=args.seed, scenario=key)
         for key in SCENARIOS
     }
-    server = HTTPServer(("127.0.0.1", args.port), make_handler(states))
-    print(f"Dashboard running at http://127.0.0.1:{args.port}  (Ctrl+C to stop)")
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(states))
+    print(f"Dashboard running at http://{args.host}:{args.port}  (Ctrl+C to stop)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
