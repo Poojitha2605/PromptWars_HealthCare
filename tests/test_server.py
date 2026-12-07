@@ -195,6 +195,48 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(".kpi-expiry { border-top-color: var(--orange-text); }", css)
         self.assertIn("@media (max-width: 40rem)", css)
 
+    def test_approval_updates_matrix_kpi_counts_and_activity_log(self):
+        chal = AppState(seed=42, scenario="challenge")
+        before = render_page(chal)
+        self.assertIn('<li class="kpi-critical"><a href="#alerts"><strong>3</strong>', before)
+        self.assertIn('<span class="qty">5</span> <span class="badge critical">Critical</span>', before)
+
+        t = next(x for x in chal.report.transfers if x.to_facility == "A" and x.medicine == "Medicine X")
+        dispatch_post(chal, "/approve?scenario=challenge", urlencode({"token": chal.token, "transfer_id": t.id, "approver": "Dr Rao"}))
+        after = render_page(chal)
+        self.assertIn('<li class="kpi-critical"><a href="#alerts"><strong>2</strong>', after)
+        self.assertIn(f'<span class="qty">{5 + t.qty}</span> <span class="badge surplus">Surplus</span>', after)
+        self.assertIn(f'<span class="qty">{100 - t.qty}</span>', after)
+        self.assertIn(f"{t.id} approved by Dr Rao at ", after)
+
+    def test_reject_flow_csrf_and_activity_log(self):
+        chal = AppState(seed=42, scenario="challenge")
+        t = chal.report.transfers[0]
+        # Bad CSRF rejected
+        dispatch_post(chal, "/reject?scenario=challenge", urlencode({"token": "bad", "transfer_id": t.id, "approver": "Dr Rao"}))
+        self.assertEqual(t.status, "PENDING_APPROVAL")
+        # Blank reviewer rejected
+        dispatch_post(chal, "/reject?scenario=challenge", urlencode({"token": chal.token, "transfer_id": t.id, "approver": "   "}))
+        self.assertEqual(t.status, "PENDING_APPROVAL")
+        # Valid rejection
+        status, _, _, headers = dispatch_post(
+            chal,
+            "/reject?scenario=challenge",
+            urlencode({"token": chal.token, "transfer_id": t.id, "approver": "Nurse Patel"}),
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/?scenario=challenge#transfers")
+        self.assertEqual(t.status, "REJECTED")
+        page = render_page(chal)
+        self.assertIn("Rejected by Nurse Patel", page)
+        self.assertIn(f"{t.id} rejected by Nurse Patel at ", page)
+
+    def test_cold_chain_transfer_shows_badge_in_dashboard(self):
+        state = AppState(seed=42, scenario="network")
+        state.report.transfers[0].cold_chain = True
+        page = render_page(state)
+        self.assertIn("Needs cold-chain transport", page)
+
 
 if __name__ == "__main__":
     unittest.main()

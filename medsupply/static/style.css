@@ -337,6 +337,20 @@ button {
 }
 button:hover { background: var(--accent-hover); }
 button:active { transform: translateY(1px); }
+.btn-danger { background: var(--crit-text); color: var(--crit-bg); }
+.btn-danger:hover { opacity: 0.9; background: var(--crit-text); }
+
+.activity-log {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  padding: 0.85rem 1.25rem 0.85rem 2rem;
+  margin: 0;
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
 
 .muted { color: var(--muted); font-size: 0.88rem; }
 details summary { cursor: pointer; color: var(--accent); font-weight: 500; transition: color 0.15s ease; }

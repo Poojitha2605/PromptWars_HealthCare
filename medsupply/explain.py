@@ -28,6 +28,8 @@ def explain_alert(alert, lead_time_days: int, transfers: list, orders: list) -> 
         total = sum(t.qty for t in incoming)
         sources = ", ".join(sorted({t.from_facility for t in incoming}))
         parts.append(f"Suggested action: approve the proposed transfer of {total} units from {sources}.")
+        if any(getattr(t, "cold_chain", False) for t in incoming):
+            parts.append("Note: requires cold-chain transport (2-8 C).")
     else:
         parts.append("No facility has safe surplus to transfer.")
     order = next((o for o in orders if o.facility == alert.facility and o.medicine == alert.medicine), None)

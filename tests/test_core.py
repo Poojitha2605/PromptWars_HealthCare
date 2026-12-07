@@ -4,9 +4,10 @@ from datetime import date, timedelta
 from medsupply.data import Batch, Dataset, Facility, Medicine, simulate, simulate_challenge
 from medsupply.engine import analyze
 from medsupply.expiry import expiry_risks
+from medsupply.explain import explain_alert
 from medsupply.forecast import days_of_cover, forecast_demand, forecast_wma
 from medsupply.procurement import plan_procurement
-from medsupply.redistribution import approve_transfer, propose_transfers
+from medsupply.redistribution import approve_transfer, propose_transfers, reject_transfer
 
 TODAY = date(2026, 12, 6)
 
@@ -122,6 +123,39 @@ class RedistributionTests(unittest.TestCase):
         self.assertEqual(t.status, "APPROVED")
         with self.assertRaises(ValueError):
             approve_transfer(t, "Dr. Rao")
+
+    def test_reject_transfer_requires_named_reviewer(self):
+        t = propose_transfers(self.ds, self.demand)[0]
+        with self.assertRaises(ValueError):
+            reject_transfer(t, "")
+        reject_transfer(t, "Nurse Patel")
+        self.assertEqual(t.status, "REJECTED")
+        self.assertEqual(t.approved_by, "Nurse Patel")
+        with self.assertRaises(ValueError):
+            approve_transfer(t, "Dr. Rao")
+
+    def test_cold_chain_flag_on_insulin_and_heparin(self):
+        facilities = [Facility("A", "Facility A", 0, 0), Facility("B", "Facility B", 20, 0)]
+        medicines = [Medicine("Insulin Glargine", 7, True), Medicine("Heparin 5000IU", 8, True)]
+        batches = [
+            Batch("Insulin Glargine", "A", 4, TODAY + timedelta(days=90)),
+            Batch("Insulin Glargine", "B", 100, TODAY + timedelta(days=90)),
+            Batch("Heparin 5000IU", "A", 4, TODAY + timedelta(days=90)),
+            Batch("Heparin 5000IU", "B", 100, TODAY + timedelta(days=90)),
+        ]
+        history = {
+            ("A", "Insulin Glargine"): [2.0] * 30,
+            ("B", "Insulin Glargine"): [1.0] * 30,
+            ("A", "Heparin 5000IU"): [2.0] * 30,
+            ("B", "Heparin 5000IU"): [1.0] * 30,
+        }
+        report = analyze(Dataset(TODAY, facilities, medicines, batches, history))
+        self.assertEqual(len(report.transfers), 2)
+        for t in report.transfers:
+            self.assertTrue(t.cold_chain)
+            self.assertIn("cold-chain", t.reason.lower())
+        for alert in report.alerts:
+            self.assertIn("cold-chain", explain_alert(alert, 7, report.transfers, report.orders).lower())
 
 
 class ProcurementTests(unittest.TestCase):

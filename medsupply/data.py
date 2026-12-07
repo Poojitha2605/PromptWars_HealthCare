@@ -17,19 +17,24 @@ FACILITY_SPECS = [
 ]
 
 MEDICINE_SPECS = [
-    ("Paracetamol 500mg", 3),
-    ("Amoxicillin 500mg", 5),
-    ("Insulin Glargine", 7),
-    ("Metformin 500mg", 4),
-    ("Salbutamol Inhaler", 6),
-    ("ORS Sachets", 2),
-    ("Atorvastatin 20mg", 4),
-    ("Ceftriaxone 1g", 6),
-    ("Omeprazole 20mg", 3),
-    ("Amlodipine 5mg", 4),
-    ("Heparin 5000IU", 8),
-    ("Ondansetron 4mg", 5),
+    ("Paracetamol 500mg", 3, False),
+    ("Amoxicillin 500mg", 5, False),
+    ("Insulin Glargine", 7, True),
+    ("Metformin 500mg", 4, False),
+    ("Salbutamol Inhaler", 6, False),
+    ("ORS Sachets", 2, False),
+    ("Atorvastatin 20mg", 4, False),
+    ("Ceftriaxone 1g", 6, False),
+    ("Omeprazole 20mg", 3, False),
+    ("Amlodipine 5mg", 4, False),
+    ("Heparin 5000IU", 8, True),
+    ("Ondansetron 4mg", 5, False),
 ]
+
+
+def is_cold_chain_name(name: str) -> bool:
+    low = name.lower()
+    return "insulin" in low or "heparin" in low
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,7 @@ class Facility:
 class Medicine:
     name: str
     lead_time_days: int
+    cold_chain: bool = False
 
 
 @dataclass
