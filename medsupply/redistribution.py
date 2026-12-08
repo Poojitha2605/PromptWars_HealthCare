@@ -60,17 +60,13 @@ def propose_transfers(dataset: Dataset, demand: dict, waste_by_key: dict = None)
         lead = med.lead_time_days
         spare: dict = {}
         batch_left: dict = {}
+        receivers = []
         for fac in dataset.facilities:
             d = demand.get((fac.id, med.name), 0.0)
             stock = dataset.stock(fac.id, med.name)
             spare[fac.id] = max(0, int(stock - d * (lead + DONOR_BUFFER_DAYS)))
             for b in dataset.usable_batches(fac.id, med.name):
                 batch_left[id(b)] = b.qty
-
-        receivers = []
-        for fac in dataset.facilities:
-            d = demand.get((fac.id, med.name), 0.0)
-            stock = dataset.stock(fac.id, med.name)
             cover = days_of_cover(stock, d)
             if d > 0 and cover < lead + RECEIVER_TRIGGER_DAYS:
                 need = math.ceil(d * (lead + TARGET_COVER_DAYS) - stock)

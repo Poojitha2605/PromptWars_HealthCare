@@ -105,7 +105,7 @@ Semantic HTML (`lang`, landmarks, headings, skip link, table captions, `scope` h
 
 ## Testing
 
-43 unit tests covering seasonal forecasting and WMA fallback, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, mocked Gemini LLM rewriting with 10-second timeout and fallback guardrails, data validation, reproducibility, calmer default simulation, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow, live matrix/KPI updates, KPI-to-table count consistency, 12-medicine rendering, `"All clear"` empty states, transfer explanations, scenario whitelisting/isolation, stock matrix, cover meter, approved coverage tags, `/healthz`, `HOST`/`PORT` env config, and CSS/KPI checks).
+44 unit tests covering seasonal forecasting and WMA fallback, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, mocked Gemini LLM rewriting with 10-second timeout and fallback guardrails, data validation, indexed dataset caching, reproducibility, calmer default simulation, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow, live matrix/KPI updates, KPI-to-table count consistency, 12-medicine rendering, `"All clear"` empty states, transfer explanations, scenario whitelisting/isolation, stock matrix, cover meter, approved coverage tags, `/healthz`, `HOST`/`PORT` env config, and CSS/KPI checks).
 
 ```bash
 python -m unittest discover -s tests -v

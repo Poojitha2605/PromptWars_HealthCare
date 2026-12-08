@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import Optional
@@ -50,22 +51,26 @@ def analyze(dataset: Dataset) -> Report:
     forecasts = {k: forecast_demand(h) for k, h in dataset.history.items()}
     demand = {k: f.daily_demand for k, f in forecasts.items()}
 
+    batches_by_key = dataset.group_batches()
     waste_by_key: dict = {}
     expiry_rows: list = []
     for fac in dataset.facilities:
         for med in dataset.medicines:
             key = (fac.id, med.name)
-            batches = [b for b in dataset.batches if b.facility == fac.id and b.medicine == med.name and b.qty > 0]
-            for risk in expiry_risks(batches, demand.get(key, 0.0), dataset.today):
+            for risk in expiry_risks(batches_by_key.get(key, []), demand.get(key, 0.0), dataset.today):
                 if risk.projected_waste > 0:
                     waste_by_key[key] = waste_by_key.get(key, 0) + risk.projected_waste
                     expiry_rows.append((fac, risk))
 
     transfers = propose_transfers(dataset, demand, waste_by_key)
+    transfers_by_dest: dict = defaultdict(list)
     incoming: dict = {}
     for t in transfers:
-        incoming[(t.to_facility, t.medicine)] = incoming.get((t.to_facility, t.medicine), 0) + t.qty
+        key = (t.to_facility, t.medicine)
+        transfers_by_dest[key].append(t)
+        incoming[key] = incoming.get(key, 0) + t.qty
     orders = plan_procurement(dataset, demand, incoming)
+    orders_by_key = {(o.facility, o.medicine): o for o in orders}
 
     report = Report(today=dataset.today.isoformat(), transfers=transfers, orders=orders)
 
@@ -83,7 +88,13 @@ def analyze(dataset: Dataset) -> Report:
                     (dataset.today + timedelta(days=int(cover))).isoformat(),
                     severity,
                 )
-                alert.explanation = explain_alert(alert, med.lead_time_days, transfers, orders)
+                key_order = orders_by_key.get(key)
+                alert.explanation = explain_alert(
+                    alert,
+                    med.lead_time_days,
+                    transfers_by_dest.get(key, []),
+                    [key_order] if key_order else [],
+                )
                 report.alerts.append(alert)
     rank = {"CRITICAL": 0, "WARNING": 1}
     report.alerts.sort(key=lambda a: (rank[a.severity], a.days_cover))

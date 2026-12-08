@@ -1,7 +1,7 @@
 """Accessible web dashboard. Run: python -m medsupply.server [--port 8000]
 
 Security notes:
-- binds to 127.0.0.1 only
+- binds to 127.0.0.1 by default locally (configurable via --host / HOST)
 - every dynamic value is HTML-escaped
 - the approval form carries a CSRF token and requires a named approver
 - request bodies are size-limited and a strict Content-Security-Policy is sent
@@ -139,35 +139,39 @@ def _matrix_status(stock: int, demand: float, lead_time_days: int) -> tuple[str,
     return ("Surplus", "surplus") if stock > 0 else ("Healthy", "healthy")
 
 
-def render_page(state: AppState) -> str:
-    report = state.report
-    approved_inbound: dict[tuple[str, str], int] = {}
-    approved_outbound: dict[tuple[str, str], int] = {}
-    for t in report.transfers:
+def _approved_flows(transfers: list) -> tuple[dict, dict]:
+    """Sum approved transfer quantities inbound and outbound per (facility, medicine)."""
+    inbound: dict[tuple[str, str], int] = {}
+    outbound: dict[tuple[str, str], int] = {}
+    for t in transfers:
         if t.status == "APPROVED":
             in_key = (t.to_facility, t.medicine)
             out_key = (t.from_facility, t.medicine)
-            approved_inbound[in_key] = approved_inbound.get(in_key, 0) + t.qty
-            approved_outbound[out_key] = approved_outbound.get(out_key, 0) + t.qty
+            inbound[in_key] = inbound.get(in_key, 0) + t.qty
+            outbound[out_key] = outbound.get(out_key, 0) + t.qty
+    return inbound, outbound
 
+
+def _effective_alert_severity(alert, eff_stock: int, lead: int) -> str:
+    if alert.daily_demand <= 0:
+        return alert.severity
+    eff_cover = days_of_cover(eff_stock, alert.daily_demand)
+    if eff_cover < lead:
+        return "CRITICAL"
+    if eff_cover < lead + RECEIVER_TRIGGER_DAYS:
+        return "WARNING"
+    return "COVERED"
+
+
+def _build_alert_rows(state: AppState, approved_inbound: dict) -> tuple[list, int, int]:
+    """Build alert table rows alongside consistent critical and warning KPI counts."""
     critical = 0
     warning = 0
-    alert_rows = []
-    for a in report.alerts:
+    rows = []
+    for a in state.report.alerts:
         inbound = approved_inbound.get((a.facility, a.medicine), 0)
-        eff_stock = a.stock + inbound
         lead = state.dataset.medicine(a.medicine).lead_time_days
-        if a.daily_demand > 0:
-            eff_cover = days_of_cover(eff_stock, a.daily_demand)
-            if eff_cover < lead:
-                eff_sev = "CRITICAL"
-            elif eff_cover < lead + RECEIVER_TRIGGER_DAYS:
-                eff_sev = "WARNING"
-            else:
-                eff_sev = "COVERED"
-        else:
-            eff_sev = a.severity
-
+        eff_sev = _effective_alert_severity(a, a.stock + inbound, lead)
         if eff_sev == "CRITICAL":
             critical += 1
             sev_badge = '<span class="badge critical">Critical</span>'
@@ -192,46 +196,41 @@ def render_page(state: AppState) -> str:
             f'optimum="{max_cover}" value="{val:g}" aria-label="{e(cover_label)}">'
             f"{e(cover_label)}</meter></td>"
         )
-        alert_rows.append(
+        rows.append(
             f"<td>{sev_badge}{coverage_tag}</td>"
             + _td(a.facility_name) + _td(a.medicine) + _td(a.stock)
             + cover_cell + _td(a.stockout_date)
             + f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
         )
+    return rows, critical, warning
 
-    pending = sum(1 for t in report.transfers if t.status == "PENDING_APPROVAL")
-    waste = sum(x["projected_waste"] for x in report.expiry)
 
-    flash_html = ""
-    if state.flash:
-        role = "alert" if state.flash_is_error else "status"
-        kind = "error" if state.flash_is_error else "ok"
-        prefix = "Error: " if state.flash_is_error else "Done: "
-        flash_html = f'<p class="flash {kind}" role="{role}"><strong>{prefix}</strong>{e(state.flash)}</p>'
-        state.flash = ""
-
-    matrix_headers = ["Medicine"] + [f.name for f in state.dataset.facilities]
-    matrix_rows = []
+def _build_matrix_rows(state: AppState, approved_inbound: dict, approved_outbound: dict) -> list:
+    """Build Facility x Medicine matrix rows using effective post-approval stock."""
+    rows = []
     for med in state.dataset.medicines:
         cells = [f'<th scope="row">{e(med.name)}</th>']
         for fac in state.dataset.facilities:
-            base_stock = state.dataset.stock(fac.id, med.name)
+            key = (fac.id, med.name)
             eff_stock = max(
                 0,
-                base_stock
-                + approved_inbound.get((fac.id, med.name), 0)
-                - approved_outbound.get((fac.id, med.name), 0),
+                state.dataset.stock(fac.id, med.name)
+                + approved_inbound.get(key, 0)
+                - approved_outbound.get(key, 0),
             )
-            d = state.demand.get((fac.id, med.name), 0.0)
-            label, cls = _matrix_status(eff_stock, d, med.lead_time_days)
+            label, cls = _matrix_status(eff_stock, state.demand.get(key, 0.0), med.lead_time_days)
             cells.append(
                 f'<td class="matrix-cell {cls}"><span class="qty">{eff_stock}</span> '
                 f'<span class="badge {cls}">{label}</span></td>'
             )
-        matrix_rows.append("".join(cells))
+        rows.append("".join(cells))
+    return rows
 
-    transfer_rows = []
-    for t in report.transfers:
+
+def _build_transfer_rows(state: AppState) -> list:
+    """Build transfer proposal rows with CSRF approval forms."""
+    rows = []
+    for t in state.report.transfers:
         if t.status == "PENDING_APPROVAL":
             status_cell = (
                 f'<td><form method="post" action="/approve?scenario={state.scenario}" class="inline-form">'
@@ -247,7 +246,7 @@ def render_page(state: AppState) -> str:
             status_cell = f'<td><span class="badge ok">Approved by {e(t.approved_by)}</span></td>'
         timing = "Yes" if t.arrives_before_stockout else "No, order urgently as well"
         timing_cls = "ok" if t.arrives_before_stockout else "critical"
-        transfer_rows.append(
+        rows.append(
             _td(t.id) + _td(t.medicine) + _td(state.facility_name(t.from_facility))
             + _td(state.facility_name(t.to_facility)) + _td(t.qty)
             + _td(f"{t.distance_km:g} km, {t.transit_days} day(s)")
@@ -255,27 +254,59 @@ def render_page(state: AppState) -> str:
             + status_cell
             + f"<td><details><summary>Why?</summary><p>{e(t.reason)}</p></details></td>"
         )
+    return rows
 
-    expiry_rows = []
-    for x in report.expiry:
+
+def _build_expiry_rows(expiry: list) -> list:
+    """Build expiry risk rows with action badges and explanations."""
+    rows = []
+    for x in expiry:
         action_label = ACTION_LABELS.get(x["action"], x["action"])
         action_cls = EXPIRY_BADGE_CLASSES.get(x["action"], "healthy")
-        expiry_rows.append(
+        rows.append(
             _td(x["facility_name"]) + _td(x["medicine"]) + _td(x["qty"]) + _td(x["expiry"])
             + _td(x["days_to_expiry"]) + _td(x["projected_waste"])
             + f'<td><span class="badge {action_cls}">{e(action_label)}</span></td>'
             + f"<td><details><summary>Details</summary><p>{e(x['explanation'])}</p></details></td>"
         )
+    return rows
 
-    order_rows = []
-    for o in report.orders:
+
+def _build_order_rows(state: AppState) -> list:
+    """Build procurement recommendation rows with urgency badges."""
+    rows = []
+    for o in state.report.orders:
         urg_cls = URGENCY_BADGE_CLASSES.get(o.urgency, "healthy")
-        order_rows.append(
+        rows.append(
             f'<td><span class="badge {urg_cls}">{e(o.urgency.title())}</span></td>'
             + _td(state.facility_name(o.facility)) + _td(o.medicine)
             + _td(o.qty) + _td(o.reorder_point) + _td(o.stock_position)
             + _td(f"{o.lead_time_days} days")
         )
+    return rows
+
+
+def render_page(state: AppState) -> str:
+    """Render the accessible dashboard HTML page for the active scenario."""
+    report = state.report
+    approved_inbound, approved_outbound = _approved_flows(report.transfers)
+    alert_rows, critical, warning = _build_alert_rows(state, approved_inbound)
+    pending = sum(1 for t in report.transfers if t.status == "PENDING_APPROVAL")
+    waste = sum(x["projected_waste"] for x in report.expiry)
+
+    flash_html = ""
+    if state.flash:
+        role = "alert" if state.flash_is_error else "status"
+        kind = "error" if state.flash_is_error else "ok"
+        prefix = "Error: " if state.flash_is_error else "Done: "
+        flash_html = f'<p class="flash {kind}" role="{role}"><strong>{prefix}</strong>{e(state.flash)}</p>'
+        state.flash = ""
+
+    matrix_headers = ["Medicine"] + [f.name for f in state.dataset.facilities]
+    matrix_rows = _build_matrix_rows(state, approved_inbound, approved_outbound)
+    transfer_rows = _build_transfer_rows(state)
+    expiry_rows = _build_expiry_rows(report.expiry)
+    order_rows = _build_order_rows(state)
 
     scenario_links = "".join(
         f'<li><a href="/?scenario={key}"'

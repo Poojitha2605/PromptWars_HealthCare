@@ -178,6 +178,14 @@ class EngineTests(unittest.TestCase):
         self.assertLessEqual(len(report.alerts), 8)
         self.assertGreaterEqual(len(report.orders), 1)
 
+    def test_dataset_index_refreshes_when_batches_change(self):
+        ds = scenario()
+        self.assertEqual(ds.stock("A", "Medicine X"), 5)
+        ds.batches.append(Batch("Medicine X", "A", 12, TODAY + timedelta(days=30)))
+        self.assertEqual(ds.stock("A", "Medicine X"), 17)
+        self.assertEqual(len(ds.usable_batches("A", "Medicine X")), 2)
+        self.assertEqual(len(ds.group_batches()[("A", "Medicine X")]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
