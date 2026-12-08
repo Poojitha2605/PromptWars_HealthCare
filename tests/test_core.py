@@ -176,6 +176,7 @@ class EngineTests(unittest.TestCase):
         report = analyze(simulate(seed=42))
         self.assertGreaterEqual(len(report.alerts), 5)
         self.assertLessEqual(len(report.alerts), 8)
+        self.assertGreaterEqual(len(report.orders), 1)
 
 
 if __name__ == "__main__":

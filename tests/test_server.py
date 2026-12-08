@@ -181,7 +181,9 @@ class DashboardTests(unittest.TestCase):
         net_html = render_page(self.state)
         self.assertIn("5 facilities, 12 medicines", net_html)
         self.assertEqual(len(self.state.dataset.medicines), 12)
-        self.assertIn("All clear &mdash; no new supplier orders needed", net_html)
+        self.assertGreaterEqual(len(self.state.report.orders), 1)
+        chal_html = render_page(AppState(seed=42, scenario="challenge"))
+        self.assertIn("All clear &mdash; no new supplier orders needed", chal_html)
 
         # Summary critical/warning counts must match table badges both before and after approval
         for st in (AppState(seed=42, scenario="network"), AppState(seed=42, scenario="challenge")):
