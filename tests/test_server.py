@@ -177,6 +177,25 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(args.host, "0.0.0.0")
         self.assertEqual(args.port, 8080)
 
+    def test_counts_consistency_12_medicines_and_all_clear_empty_state(self):
+        net_html = render_page(self.state)
+        self.assertIn("5 facilities, 12 medicines", net_html)
+        self.assertEqual(len(self.state.dataset.medicines), 12)
+        self.assertIn("All clear &mdash; no new supplier orders needed", net_html)
+
+        # Summary critical/warning counts must match table badges both before and after approval
+        for st in (AppState(seed=42, scenario="network"), AppState(seed=42, scenario="challenge")):
+            for step in range(2):
+                page = render_page(st)
+                alerts_section = page.split('id="alerts"')[1].split("</section>")[0]
+                crit_rows = alerts_section.count('<span class="badge critical">Critical</span>')
+                warn_rows = alerts_section.count('<span class="badge warning">Warning</span>')
+                self.assertIn(f'<li class="kpi-critical"><a href="#alerts"><strong>{crit_rows}</strong>', page)
+                self.assertIn(f'<li class="kpi-warning"><a href="#alerts"><strong>{warn_rows}</strong>', page)
+                if step == 0 and st.report.transfers:
+                    t = st.report.transfers[0]
+                    st.approve(self._form(token=st.token, transfer_id=t.id, approver="Dr+Rao"))
+
 
 if __name__ == "__main__":
     unittest.main()

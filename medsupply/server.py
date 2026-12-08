@@ -109,7 +109,9 @@ class AppState:
         return True
 
 
-def _table(caption: str, headers: list, rows: list) -> str:
+def _table(caption: str, headers: list, rows: list, empty_message: str = "") -> str:
+    if not rows and empty_message:
+        return f'<p class="empty-state">All clear &mdash; {e(empty_message)}</p>'
     head = "".join(f'<th scope="col">{e(h)}</th>' for h in headers)
     body = "".join(f"<tr>{row}</tr>" for row in rows)
     return (
@@ -150,19 +152,52 @@ def render_page(state: AppState) -> str:
 
     critical = 0
     warning = 0
+    alert_rows = []
     for a in report.alerts:
-        eff_stock = a.stock + approved_inbound.get((a.facility, a.medicine), 0)
+        inbound = approved_inbound.get((a.facility, a.medicine), 0)
+        eff_stock = a.stock + inbound
+        lead = state.dataset.medicine(a.medicine).lead_time_days
         if a.daily_demand > 0:
-            lead = state.dataset.medicine(a.medicine).lead_time_days
             eff_cover = days_of_cover(eff_stock, a.daily_demand)
             if eff_cover < lead:
-                critical += 1
+                eff_sev = "CRITICAL"
             elif eff_cover < lead + RECEIVER_TRIGGER_DAYS:
-                warning += 1
-        elif a.severity == "CRITICAL":
-            critical += 1
+                eff_sev = "WARNING"
+            else:
+                eff_sev = "COVERED"
         else:
+            eff_sev = a.severity
+
+        if eff_sev == "CRITICAL":
+            critical += 1
+            sev_badge = '<span class="badge critical">Critical</span>'
+        elif eff_sev == "WARNING":
             warning += 1
+            sev_badge = '<span class="badge warning">Warning</span>'
+        else:
+            sev_badge = ""
+
+        coverage_tag = (
+            f'{" " if sev_badge else ""}<span class="badge ok">Covered by approved transfer (+{inbound} units inbound)</span>'
+            if inbound > 0
+            else ""
+        )
+        max_cover = max(1, lead + RECEIVER_TRIGGER_DAYS)
+        val = min(float(max_cover), max(0.0, float(a.days_cover or 0.0)))
+        cover_label = f"{a.days_cover:g} days of cover versus {lead} day lead time"
+        cover_cell = (
+            f'<td class="cover-cell"><span class="cover-text">{e(f"{a.days_cover:g} d")} '
+            f'<span class="muted">(lead {lead} d)</span></span> '
+            f'<meter min="0" max="{max_cover}" low="{lead}" high="{max_cover}" '
+            f'optimum="{max_cover}" value="{val:g}" aria-label="{e(cover_label)}">'
+            f"{e(cover_label)}</meter></td>"
+        )
+        alert_rows.append(
+            f"<td>{sev_badge}{coverage_tag}</td>"
+            + _td(a.facility_name) + _td(a.medicine) + _td(a.stock)
+            + cover_cell + _td(a.stockout_date)
+            + f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
+        )
 
     pending = sum(1 for t in report.transfers if t.status == "PENDING_APPROVAL")
     waste = sum(x["projected_waste"] for x in report.expiry)
@@ -194,33 +229,6 @@ def render_page(state: AppState) -> str:
                 f'<span class="badge {cls}">{label}</span></td>'
             )
         matrix_rows.append("".join(cells))
-
-    alert_rows = []
-    for a in report.alerts:
-        badge = "Critical" if a.severity == "CRITICAL" else "Warning"
-        inbound = approved_inbound.get((a.facility, a.medicine), 0)
-        coverage_tag = (
-            f' <span class="badge ok">Covered by approved transfer (+{inbound} units inbound)</span>'
-            if inbound > 0
-            else ""
-        )
-        lead = state.dataset.medicine(a.medicine).lead_time_days
-        max_cover = max(1, lead + RECEIVER_TRIGGER_DAYS)
-        val = min(float(max_cover), max(0.0, float(a.days_cover or 0.0)))
-        cover_label = f"{a.days_cover:g} days of cover versus {lead} day lead time"
-        cover_cell = (
-            f'<td class="cover-cell"><span class="cover-text">{e(f"{a.days_cover:g} d")} '
-            f'<span class="muted">(lead {lead} d)</span></span> '
-            f'<meter min="0" max="{max_cover}" low="{lead}" high="{max_cover}" '
-            f'optimum="{max_cover}" value="{val:g}" aria-label="{e(cover_label)}">'
-            f"{e(cover_label)}</meter></td>"
-        )
-        alert_rows.append(
-            f'<td><span class="badge {a.severity.lower()}">{badge}</span>{coverage_tag}</td>'
-            + _td(a.facility_name) + _td(a.medicine) + _td(a.stock)
-            + cover_cell + _td(a.stockout_date)
-            + f"<td><details><summary>Why?</summary><p>{e(a.explanation)}</p></details></td>"
-        )
 
     transfer_rows = []
     for t in report.transfers:
@@ -289,7 +297,7 @@ def render_page(state: AppState) -> str:
 <header class="site-header">
 <div class="header-inner">
 <h1>Medicine Supply Intelligence</h1>
-<p class="subtitle">Simulated data as of {e(report.today)} ({e(SCENARIOS[state.scenario])}). Transfers are proposals only and need approval by authorised personnel.</p>
+<p class="subtitle">Simulated data as of {e(report.today)} ({e(SCENARIOS[state.scenario])} &middot; {len(state.dataset.facilities)} facilities, {len(state.dataset.medicines)} medicines). Transfers are proposals only and need approval by authorised personnel.</p>
 <nav aria-label="Scenario switcher"><ul class="scenario-tabs">{scenario_links}</ul></nav>
 <nav aria-label="Page sections" class="section-nav"><ul>
 <li><a href="#summary">Summary</a></li><li><a href="#matrix">Stock matrix</a></li>
@@ -308,24 +316,24 @@ def render_page(state: AppState) -> str:
 <li class="kpi-orders"><a href="#orders"><strong>{len(report.orders)}</strong> purchase recommendations</a></li>
 </ul></section>
 <section id="matrix" aria-labelledby="matrix-h"><h2 id="matrix-h">Facility &times; Medicine stock matrix</h2>
-<p>Usable stock across every facility with status labels (Critical, Warning, Healthy, Surplus).</p>
-{_table("Facility stock matrix", matrix_headers, matrix_rows)}
+<p>Usable stock across {len(state.dataset.facilities)} facilities and {len(state.dataset.medicines)} medicines with status labels (Critical, Warning, Healthy, Surplus).</p>
+{_table("Facility stock matrix", matrix_headers, matrix_rows, "no stock records to display.")}
 </section>
 <section id="alerts" aria-labelledby="alerts-h"><h2 id="alerts-h">Predicted stockouts</h2>
 <p>Medicines expected to run out before a new order could arrive, soonest first.</p>
-{_table("Predicted stockouts", ["Severity", "Facility", "Medicine", "Stock", "Days of cover", "Stockout date", "Explanation"], alert_rows)}
+{_table("Predicted stockouts", ["Severity", "Facility", "Medicine", "Stock", "Days of cover", "Stockout date", "Explanation"], alert_rows, "no predicted stockouts.")}
 </section>
 <section id="transfers" aria-labelledby="transfers-h"><h2 id="transfers-h">Proposed redistribution</h2>
 <p>Surplus stock matched to facilities facing shortages. Enter your name and approve to authorise a transfer.</p>
-{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status", "Explanation"], transfer_rows)}
+{_table("Proposed transfers", ["ID", "Medicine", "From", "To", "Units", "Distance and transit", "Batch expiry", "Arrives before stockout", "Status", "Explanation"], transfer_rows, "no redistribution transfers needed.")}
 </section>
 <section id="expiry" aria-labelledby="expiry-h"><h2 id="expiry-h">Expiry risks</h2>
 <p>Batches projected not to be fully used before they expire.</p>
-{_table("Expiry risks", ["Facility", "Medicine", "Units in batch", "Expiry date", "Days left", "Units at risk", "Recommended action", "Details"], expiry_rows)}
+{_table("Expiry risks", ["Facility", "Medicine", "Units in batch", "Expiry date", "Days left", "Units at risk", "Recommended action", "Details"], expiry_rows, "no batches at risk of expiry waste.")}
 </section>
 <section id="orders" aria-labelledby="orders-h"><h2 id="orders-h">Procurement plan</h2>
 <p>Recommended purchases after counting stock and proposed incoming transfers.</p>
-{_table("Purchase recommendations", ["Urgency", "Facility", "Medicine", "Order units", "Reorder point", "Stock position", "Lead time"], order_rows)}
+{_table("Purchase recommendations", ["Urgency", "Facility", "Medicine", "Order units", "Reorder point", "Stock position", "Lead time"], order_rows, "no new supplier orders needed (current stock and proposed incoming transfers cover all reorder points).")}
 </section>
 </main>
 <footer><p>Simulated data for demonstration. Not for clinical use.</p></footer>

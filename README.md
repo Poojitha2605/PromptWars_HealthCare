@@ -73,7 +73,7 @@ This scenario is covered by `tests/test_core.py` (`test_challenge_example`).
 
 ## Dashboard
 
-`python -m medsupply.server` serves a single-page dashboard with a whitelisted `?scenario=` switcher (`network` default or `challenge` A/B/C example with isolated per-scenario state), linked KPI summary cards and a Facility × Medicine stock matrix (showing quantities and Critical/Warning/Healthy/Surplus status words, both updating live as transfers are approved), predicted stockouts (with days-of-cover `<meter>` bars, `"Why?"` explanations, and `"Covered by approved transfer (+N units inbound)"` badges once approved), proposed transfers (with `"Why?"` explanations and an approval form), expiry risks, and the procurement plan. `/api/report` returns the same report as JSON and `/healthz` returns `200 ok`.
+`python -m medsupply.server` serves a single-page dashboard with a whitelisted `?scenario=` switcher (`network` default or `challenge` A/B/C example with isolated per-scenario state), linked KPI summary cards and a Facility × Medicine stock matrix (showing quantities and Critical/Warning/Healthy/Surplus status words across 5 facilities and 12 medicines, both updating live as transfers are approved), predicted stockouts (with days-of-cover `<meter>` bars, `"Why?"` explanations, and `"Covered by approved transfer (+N units inbound)"` badges once approved), proposed transfers (with `"Why?"` explanations and an approval form), expiry risks, and the procurement plan (showing `"All clear"` when incoming transfers cover all reorder points). `/api/report` returns the same report as JSON and `/healthz` returns `200 ok`.
 
 ## Deploy on Render
 
@@ -100,7 +100,7 @@ Semantic HTML (`lang`, landmarks, headings, skip link, table captions, `scope` h
 
 ## Testing
 
-42 unit tests covering seasonal forecasting and WMA fallback, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, mocked Gemini LLM rewriting with 10-second timeout and fallback guardrails, data validation, reproducibility, calmer default simulation, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow, live matrix/KPI updates, transfer explanations, scenario whitelisting/isolation, stock matrix, cover meter, approved coverage tags, `/healthz`, `HOST`/`PORT` env config, and CSS/KPI checks).
+43 unit tests covering seasonal forecasting and WMA fallback, expiry, redistribution (including the challenge example, shelf-life blocking and donor buffer), procurement, approval rules, mocked Gemini LLM rewriting with 10-second timeout and fallback guardrails, data validation, reproducibility, calmer default simulation, report generation, and the dashboard (escaping, accessibility structure, CSRF, approval flow, live matrix/KPI updates, KPI-to-table count consistency, 12-medicine rendering, `"All clear"` empty states, transfer explanations, scenario whitelisting/isolation, stock matrix, cover meter, approved coverage tags, `/healthz`, `HOST`/`PORT` env config, and CSS/KPI checks).
 
 ```bash
 python -m unittest discover -s tests -v
