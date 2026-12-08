@@ -4,6 +4,9 @@ A predictive medicine supply intelligence platform combining seasonal time-serie
 
 It runs entirely on **simulated data**, uses **only the Python standard library** (no installs; works fully offline without API keys, with optional `GEMINI_API_KEY` support for rewriting explanations), and ships with a CLI and an accessible web dashboard.
 
+- **Live Demo (Render):** https://medsupply-intelligence.onrender.com
+- **Challenge Scenario (A / B / C):** https://medsupply-intelligence.onrender.com/?scenario=challenge
+
 ## Chosen vertical
 
 **Healthcare supply-chain planning.** The persona is a regional supply coordinator who needs to see, ahead of time, which facility is about to run out of which medicine, where surplus is sitting unused, and what to do about it. Every recommendation comes with a plain-language explanation, and any stock movement is a **proposal that authorised personnel must approve**.
@@ -76,6 +79,8 @@ This scenario is covered by `tests/test_core.py` (`test_challenge_example`).
 `python -m medsupply.server` serves a single-page dashboard with a whitelisted `?scenario=` switcher (`network` default or `challenge` A/B/C example with isolated per-scenario state), linked KPI summary cards and a Facility × Medicine stock matrix (showing quantities and Critical/Warning/Healthy/Surplus status words across 5 facilities and 12 medicines, both updating live as transfers are approved), predicted stockouts (with days-of-cover `<meter>` bars, `"Why?"` explanations, and `"Covered by approved transfer (+N units inbound)"` badges once approved), proposed transfers (with `"Why?"` explanations and an approval form), expiry risks, and the procurement plan (showing `"All clear"` when incoming transfers cover all reorder points). `/api/report` returns the same report as JSON and `/healthz` returns `200 ok`.
 
 ## Deploy on Render
+
+Live deployment: https://medsupply-intelligence.onrender.com
 
 `medsupply/server.py` uses only the Python standard library and reads `HOST` and `PORT` from the environment (`127.0.0.1:8000` locally, or `--host 0.0.0.0` with Render's injected `PORT`).
 
